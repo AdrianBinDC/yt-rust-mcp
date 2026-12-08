@@ -9,7 +9,7 @@ Unofficial, not affiliated with Google or YouTube.
 
 ## 🎯 What it is
 
-**v0.2.0.** A small Rust server that plugs into AI coding assistants (via [MCP](https://modelcontextprotocol.io/)) so they can look up public YouTube data: search, video details, channels, and playlists. Read-only. API key only.
+**v0.3.0.** A small Rust server that plugs into AI coding assistants (via [MCP](https://modelcontextprotocol.io/)) so they can look up public YouTube data: search, video details, channels, and playlists. Read-only. API key only.
 
 ## 💬 What you can ask
 
