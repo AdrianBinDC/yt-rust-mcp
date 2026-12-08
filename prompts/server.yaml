@@ -11,5 +11,6 @@ transcript: |
   youtube_transcript is experimental and unsupported. It reads YouTube's public
   caption track via an undocumented path, can break when YouTube changes, and is
   not a Data API method. Enabled only when ENABLE_MCP_TRANSCRIPT is set. It does
-  not use the API key. A cached repeat costs 0. A live fetch spends the local
-  transcript counter.
+  not use the API key. Successful fetches are cached for 30 days by default (pass
+  bypass_cache: true to refresh); a cached repeat costs 0. A live fetch spends the
+  local transcript counter.

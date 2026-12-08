@@ -15,7 +15,7 @@ Practical rules for this MCP:
 | `youtube_playlist_items_list` | `playlistItems.list` | `non_search` | 1 | same 10,000 |
 | `youtube_transcript` | experimental undocumented caption track | `transcript` | 1 live fetch | 200 (`YOUTUBE_TRANSCRIPT_BUDGET`) |
 
-A cache hit spends nothing, and this counter does not change `search` or `non_search`.
+A cache hit spends nothing, and this counter does not change `search` or `non_search`. Successful transcript fetches are cached for 30 days by default (`ttl_seconds.transcript` in `config/default.toml`); pass `bypass_cache: true` to force a live refresh (which spends 1 `transcript`).
 
 `search.list` does not spend `non_search`. The other four Data API tools do not spend `search`. `youtube_transcript` spends only `transcript`. The three counters live in the SQLite file named in the design spec.
 

@@ -247,6 +247,9 @@ mod tests {
     use serde_json::Value;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    const ONE_DAY: i64 = 86_400;
+    const THIRTY_DAYS: i64 = 2_592_000;
+
     struct FakeHttp {
         calls: AtomicUsize,
     }
@@ -265,6 +268,33 @@ mod tests {
             assert!(url.contains("fmt=json3"));
             assert!(!url.contains("fmt=srv3"));
             Ok(include_str!("../../fixtures/youtube/transcript.timed.json").to_string())
+        }
+    }
+
+    /// Returns distinct fixture-derived captions per call so tests can prove
+    /// a `bypass_cache: true` refresh rewrites the cached SQLite row.
+    struct RefreshingHttp {
+        calls: AtomicUsize,
+    }
+
+    impl TranscriptHttp for RefreshingHttp {
+        fn player(&self, video_id: &str) -> Result<Value, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(video_id, "abcdefghijk");
+            Ok(serde_json::from_str(include_str!(
+                "../../fixtures/youtube/transcript.player.ok.json"
+            ))
+            .unwrap())
+        }
+
+        fn timedtext(&self, _url: &str) -> Result<String, ToolError> {
+            let base = include_str!("../../fixtures/youtube/transcript.timed.json");
+            let call = self.calls.load(Ordering::SeqCst);
+            if call == 1 {
+                Ok(base.to_string())
+            } else {
+                Ok(base.replace("hello ", &format!("updated-{call} ")))
+            }
         }
     }
 
@@ -293,7 +323,7 @@ mod tests {
             None,
             Some("text"),
             false,
-            86_400,
+            THIRTY_DAYS,
             200,
             1_000,
             "2026-11-01",
@@ -307,7 +337,7 @@ mod tests {
             None,
             Some("srt"),
             false,
-            86_400,
+            THIRTY_DAYS,
             200,
             1_100,
             "2026-11-01",
@@ -330,40 +360,227 @@ mod tests {
     }
 
     #[test]
-    fn bypass_cache_fetches_again() {
+    fn cached_transcript_stays_fresh_past_24h_and_expires_at_30_day_boundary() {
         let store = store();
         let http = FakeHttp {
             calls: AtomicUsize::new(0),
         };
-        execute(
+        let t0 = 1_000;
+
+        // Initial live fetch caches for 30 days and debits 1.
+        let initial = execute(
             &store,
             &http,
             "abcdefghijk",
             None,
-            None,
+            Some("text"),
             false,
-            86_400,
+            THIRTY_DAYS,
             200,
-            1_000,
+            t0,
             "2026-11-01",
             10_000,
         )
         .unwrap();
-        execute(
+        assert_eq!(initial["cached"], false);
+        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-11-01").unwrap(),
+            199
+        );
+
+        // Past 24 hours: still a cache hit, zero debit.
+        let past_24h = execute(
             &store,
             &http,
             "abcdefghijk",
             None,
-            None,
-            true,
-            86_400,
+            Some("text"),
+            false,
+            THIRTY_DAYS,
             200,
-            2_000,
+            t0 + ONE_DAY + 1,
+            "2026-11-02",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(past_24h["cached"], true);
+        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-11-02").unwrap(),
+            200
+        );
+
+        // At +29 days: still fresh, zero debit.
+        let day_29 = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            false,
+            THIRTY_DAYS,
+            200,
+            t0 + 29 * ONE_DAY,
+            "2026-11-30",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(day_29["cached"], true);
+        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-11-30").unwrap(),
+            200
+        );
+
+        // One second before the 30-day boundary: still fresh.
+        let just_before_expiry = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            false,
+            THIRTY_DAYS,
+            200,
+            t0 + THIRTY_DAYS - 1,
+            "2026-12-01",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(just_before_expiry["cached"], true);
+        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-12-01").unwrap(),
+            200
+        );
+
+        // At the exact 30-day boundary (expires_at <= now): expires and re-fetches.
+        let at_expiry = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            false,
+            THIRTY_DAYS,
+            200,
+            t0 + THIRTY_DAYS,
+            "2026-12-01",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(at_expiry["cached"], false);
+        assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-12-01").unwrap(),
+            199
+        );
+    }
+
+    #[test]
+    fn bypass_cache_ignores_fresh_entry_debits_counter_and_rewrites_row() {
+        let store = store();
+        let http = RefreshingHttp {
+            calls: AtomicUsize::new(0),
+        };
+        let t0 = 1_000;
+        let t_refresh = t0 + 5 * ONE_DAY;
+
+        let first = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            false,
+            THIRTY_DAYS,
+            200,
+            t0,
             "2026-11-01",
             10_000,
         )
         .unwrap();
+        assert_eq!(first["cached"], false);
+        assert_eq!(first["text"], "hello world\nsecond line\n");
+        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-11-01").unwrap(),
+            199
+        );
+
+        // Fresh entry exists, but bypass_cache: true fetches live, debits the
+        // local transcript counter, and rewrites the cached row + expiry.
+        let refreshed = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            true,
+            THIRTY_DAYS,
+            200,
+            t_refresh,
+            "2026-11-01",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(refreshed["cached"], false);
+        assert_eq!(refreshed["text"], "updated-2 world\nsecond line\n");
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-11-01").unwrap(),
+            198
+        );
+
+        // Subsequent normal call past the original expiry still hits the rewritten row.
+        let after_rewrite = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            false,
+            THIRTY_DAYS,
+            200,
+            t0 + THIRTY_DAYS,
+            "2026-12-01",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(after_rewrite["cached"], true);
+        assert_eq!(after_rewrite["text"], "updated-2 world\nsecond line\n");
+        assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-12-01").unwrap(),
+            200
+        );
+
+        // And the rewritten row expires at its own 30-day boundary.
+        let after_rewritten_expiry = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            false,
+            THIRTY_DAYS,
+            200,
+            t_refresh + THIRTY_DAYS,
+            "2026-12-06",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(after_rewritten_expiry["cached"], false);
+        assert_eq!(
+            after_rewritten_expiry["text"],
+            "updated-3 world\nsecond line\n"
+        );
+        assert_eq!(http.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            store.remaining("transcript", 200, "2026-12-06").unwrap(),
+            199
+        );
     }
 
     #[test]
@@ -376,7 +593,7 @@ mod tests {
             None,
             None,
             false,
-            86_400,
+            THIRTY_DAYS,
             200,
             1_000,
             "2026-11-01",
@@ -401,7 +618,7 @@ mod tests {
             None,
             None,
             false,
-            86_400,
+            THIRTY_DAYS,
             0,
             1_000,
             "2026-11-01",

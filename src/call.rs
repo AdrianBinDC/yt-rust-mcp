@@ -170,7 +170,7 @@ mod tests {
             channels: 604800,
             playlists: 604800,
             playlist_items: 86400,
-            transcript: 86400,
+            transcript: 2_592_000,
         }
     }
 
