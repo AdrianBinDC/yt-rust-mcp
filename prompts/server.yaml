@@ -4,7 +4,7 @@ intro: |
 
 rules: |
   No uploads, no edits, no OAuth, no comments, no live chat.
-  Prefer an id lookup over youtube_search when the id is already known.
+  Prefer an id lookup or youtube_channel_recent over youtube_search when the id or channel is already known.
   youtube_search spends the search counter. The other Data API tools spend non_search.
   youtube_quota_status inspects today's local daily budgets and cache counts without calling YouTube or spending quota.
 

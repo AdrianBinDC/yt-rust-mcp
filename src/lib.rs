@@ -1,4 +1,5 @@
 pub mod call;
+pub mod channel_recent;
 pub mod config;
 pub mod error;
 pub mod http;

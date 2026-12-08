@@ -13,12 +13,13 @@ Practical rules for this MCP:
 | `youtube_channels_list` | `channels.list` | `non_search` | 1 | same 10,000 |
 | `youtube_playlists_list` | `playlists.list` | `non_search` | 1 | same 10,000 |
 | `youtube_playlist_items_list` | `playlistItems.list` | `non_search` | 1 | same 10,000 |
+| `youtube_channel_recent` | `channels.list` + `playlistItems.list` (+ optional `videos.list`) | `non_search` | 1 per live call | same 10,000 |
 | `youtube_transcript` | experimental undocumented caption track | `transcript` | 1 live fetch | 200 (`YOUTUBE_TRANSCRIPT_BUDGET`) |
 | `youtube_quota_status` | none (local SQLite) | none | 0 | n/a |
 
 A cache hit spends nothing, and this counter does not change `search` or `non_search`. Successful transcript fetches are cached for 30 days by default (`ttl_seconds.transcript` in `config/default.toml`); pass `bypass_cache: true` to force a live refresh (which spends 1 `transcript`).
 
-`search.list` does not spend `non_search`. The other four Data API tools do not spend `search`. `youtube_transcript` spends only `transcript`. `youtube_quota_status` reads local SQLite state only (zero network calls, zero quota debit). The three counters live in the SQLite file named in the design spec.
+`search.list` does not spend `non_search`. The other Data API tools do not spend `search`. `youtube_transcript` spends only `transcript`. `youtube_quota_status` reads local SQLite state only (zero network calls, zero quota debit). The three counters live in the SQLite file named in the design spec.
 
 Deferred catalog methods (`videoCategories.list`, `i18nLanguages.list`, `i18nRegions.list`) are not v1 tools. If added later, each costs 1 on `non_search`.
 

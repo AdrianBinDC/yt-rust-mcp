@@ -1,0 +1,34 @@
+{
+  "kind": "youtube#playlistItemListResponse",
+  "nextPageToken": "PAGE3",
+  "items": [
+    {
+      "snippet": {
+        "publishedAt": "2026-03-02T14:00:00Z",
+        "title": "Older Talk 4",
+        "description": "Fourth talk on page 2",
+        "resourceId": {
+          "videoId": "vid4"
+        }
+      },
+      "contentDetails": {
+        "videoId": "vid4",
+        "videoPublishedAt": "2026-03-02T14:00:00Z"
+      }
+    },
+    {
+      "snippet": {
+        "publishedAt": "2026-02-20T09:00:00Z",
+        "title": "Ancient Talk 5",
+        "description": "Fifth talk well before cutoff",
+        "resourceId": {
+          "videoId": "vid5"
+        }
+      },
+      "contentDetails": {
+        "videoId": "vid5",
+        "videoPublishedAt": "2026-02-20T09:00:00Z"
+      }
+    }
+  ]
+}

@@ -15,6 +15,7 @@ A **lightweight Rust MCP server** that exposes **read-only** YouTube Data API v3
 | Channel details | `channels.list` | Channel metadata; uploads playlist id |
 | Playlists | `playlists.list` | Playlist metadata |
 | Playlist videos | `playlistItems.list` | Items inside a playlist |
+| Channel recent uploads | `channels.list` + `playlistItems.list` (+ optional `videos.list`) | Convenience tool (`youtube_channel_recent`) for polling a channel's recent uploads with early `published_after` cutoff and optional `include_video_details` (default `false`) |
 | Quota & cache status | none (local SQLite) | Inspect daily quota counters and SQLite cache occupancy (`youtube_quota_status`, read-only, zero network calls) |
 
 **Deferred (not v1):** `videoCategories.list`, `i18nLanguages.list`, `i18nRegions.list` — useful as label decoders only; core discoverability works without them.
@@ -45,8 +46,8 @@ State this in server instructions and tool descriptions so agents do not attempt
 
 - Server `instructions` must say: **read-only**, **API key**, **public data**, and list the tools.
 - Every tool description must include: **when to use**, **when not to use**, and a **quota hint**.
-- Prefer cheap ID-based reads (`videos.list`, `playlistItems.list`, `channels.list`) over `search.list` when the agent already has an ID.
-- Tool names should be obvious and stable (e.g. `youtube_search`, `youtube_videos_list`, `youtube_playlist_items_list`).
+- Prefer cheap ID-based reads (`videos.list`, `playlistItems.list`, `channels.list`, `youtube_channel_recent`) over `search.list` when the agent already has an ID or channel handle.
+- Tool names should be obvious and stable (e.g. `youtube_search`, `youtube_videos_list`, `youtube_playlist_items_list`, `youtube_channel_recent`).
 
 ## Product posture
 
