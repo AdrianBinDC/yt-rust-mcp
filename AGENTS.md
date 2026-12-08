@@ -45,13 +45,9 @@ Opt-in experimental tool (registered only when `ENABLE_MCP_TRANSCRIPT=1` or `tru
 - Use `youtube_channel_recent` (with `for_handle` + `published_after`) instead of `youtube_search` to check what is new on a channel.
 - Reuse cached results; only pass `bypass_cache: true` when fresh data is explicitly needed.
 
-## Contributing rules (read before editing code)
+## Contributing
 
-- **Respect [`docs/SCOPE.md`](./docs/SCOPE.md):** keep the server lean, read-only, and API-key-only. Refuse OAuth/content-owner arguments instead of stripping them. Put stateful apps (favorites CRUD, topic databases, summarizers) in a separate companion service that calls `yt-rust-mcp`.
-- **Keep prompts and config outside code:** TOML in `config/`, tool/server prompts in `prompts/`, secrets in env. Every tool description must state when to use, when not to use, and its quota counter.
-- **Fixtures-only tests ([`docs/TESTING.md`](./docs/TESTING.md)):** never call live YouTube/Google endpoints in `cargo test`. Use synthetic fixtures in `fixtures/youtube/`, fake transports, and deterministic fixed clocks/budgets.
-- **Run all CI checks before opening a PR:**
-  - `cargo fmt --all -- --check`
-  - `cargo clippy --all-targets -- -D warnings`
-  - `cargo test --all-targets`
-  - Validate JSON files (`python3 -m json.tool`), TOML (`taplo fmt --check && taplo lint`), and Markdown (`.markdownlint-cli2.yaml`).
+Follow [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`docs/SCOPE.md`](./docs/SCOPE.md), and [`docs/TESTING.md`](./docs/TESTING.md) before editing code:
+
+- Keep the server lean, read-only, and API-key-only; build stateful apps (favorites CRUD, topic databases, summarizers) as a separate companion service that calls `yt-rust-mcp`.
+- Write deterministic, fixtures-only tests (zero live YouTube calls in `cargo test`) and pass `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --all-targets`.
