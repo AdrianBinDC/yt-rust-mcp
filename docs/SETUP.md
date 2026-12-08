@@ -54,6 +54,7 @@ Optional in an `env` object on that server entry:
 
 - `ENABLE_MCP_TRANSCRIPT`: `1` for the experimental transcript tool
 - `DEFAULT_TRANSCRIPT_LANGUAGE`: e.g. `en` when the tool omits `lang`
+- `YOUTUBE_TRANSCRIPT_BUDGET`: daily live transcript fetch limit (default `200`; raise e.g. to `1000` for heavy channel digests)
 - `RUST_LOG`: `yt_rust_mcp=debug` for metadata-only debug logs on stderr
 
 ## Other MCP clients
@@ -131,6 +132,7 @@ Set `YOUTUBE_API_KEY` (`.env` or the environment). Optional:
 | --- | --- | --- |
 | `YOUTUBE_SEARCH_BUDGET` | 100 | Daily search-call budget |
 | `YOUTUBE_NON_SEARCH_BUDGET` | 10000 | Daily non-search budget |
+| `YOUTUBE_TRANSCRIPT_BUDGET` | 200 | Daily live transcript fetch budget (raise for heavy digests; cached repeats cost 0) |
 | `YT_RUST_MCP_CACHE_DIR` | OS cache dir | Where the SQLite cache and quota counters live |
 | `YT_RUST_MCP_CONFIG` | `config/default.toml` | Config file. Startup fails if unreadable |
 | `YT_RUST_MCP_PROMPTS` | `prompts` | Directory holding `server.yaml`. Startup fails if missing |

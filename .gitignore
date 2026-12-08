@@ -1,5 +1,5 @@
-# Local agent notes (not for the public repo)
-AGENTS.md
+# Local-only agent overrides (not for the public repo)
+AGENTS.local.md
 
 # Secrets
 .env
