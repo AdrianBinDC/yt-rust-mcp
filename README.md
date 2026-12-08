@@ -9,7 +9,7 @@ Unofficial, not affiliated with Google or YouTube.
 
 ## 🎯 What it is
 
-**v0.3.0.** A small Rust server that plugs into AI coding assistants (via [MCP](https://modelcontextprotocol.io/)) so they can look up public YouTube data: search, video details, channels, and playlists. Read-only. API key only.
+**v0.3.0.** A small Rust server that plugs into AI coding assistants (via [MCP](https://modelcontextprotocol.io/)) so they can look up public YouTube data: search, video details, channels, playlists, recent channel uploads, and daily quota status. Read-only. API key only.
 
 ## 💬 What you can ask
 
@@ -33,7 +33,7 @@ Follow [`docs/SETUP.md`](./docs/SETUP.md) (clone → API key → Cursor or anoth
 
 ## 📚 Docs
 
-- [`docs/SCOPE.md`](./docs/SCOPE.md) — what v0.2.0 includes and what it refuses
+- [`docs/SCOPE.md`](./docs/SCOPE.md) — what v0.3.0 includes and what it refuses
 - [`docs/TESTING.md`](./docs/TESTING.md) — unit tests and fixtures-only policy
 - [`docs/QUOTA.md`](./docs/QUOTA.md) — local counters for Data API and transcript
 - [`docs/v1-methods.catalog.json`](./docs/v1-methods.catalog.json) — in-scope methods
