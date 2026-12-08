@@ -20,8 +20,11 @@ pub enum ConfigError {
     },
     #[error("bad integer in {name}: {value}")]
     BadInt { name: &'static str, value: String },
+    #[error("invalid ttl_seconds.{field}: {value} (must be > 0)")]
+    InvalidTtl { field: &'static str, value: i64 },
 }
 
+/// Cache freshness windows in seconds (configured in `config/default.toml`; all must be `> 0`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct TtlSeconds {
     pub search: i64,
@@ -29,7 +32,26 @@ pub struct TtlSeconds {
     pub channels: i64,
     pub playlists: i64,
     pub playlist_items: i64,
+    /// Transcript cache TTL in seconds (default 2,592,000 = 30 days in `config/default.toml`).
     pub transcript: i64,
+}
+
+impl TtlSeconds {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        for (field, value) in [
+            ("search", self.search),
+            ("videos", self.videos),
+            ("channels", self.channels),
+            ("playlists", self.playlists),
+            ("playlist_items", self.playlist_items),
+            ("transcript", self.transcript),
+        ] {
+            if value <= 0 {
+                return Err(ConfigError::InvalidTtl { field, value });
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +97,7 @@ impl Config {
     pub fn load(config_path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(config_path)?;
         let file: FileConfig = toml::from_str(&text)?;
+        file.ttl_seconds.validate()?;
         let search_budget = env_i64("YOUTUBE_SEARCH_BUDGET", file.search_budget)?;
         let non_search_budget = env_i64("YOUTUBE_NON_SEARCH_BUDGET", file.non_search_budget)?;
         let transcript_budget = env_i64("YOUTUBE_TRANSCRIPT_BUDGET", file.transcript_budget)?;
@@ -216,5 +239,103 @@ mod tests {
         std::env::remove_var("DEFAULT_TRANSCRIPT_LANGUAGE");
         std::env::remove_var("YT_RUST_MCP_CACHE_DIR");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_temp_config(tag: &str, body: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "yt-cfg-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, body).unwrap();
+        (dir, path)
+    }
+
+    fn config_toml_with_ttls(search: &str, transcript: &str) -> String {
+        format!(
+            "search_budget = 100\n\
+             non_search_budget = 10000\n\
+             transcript_budget = 200\n\
+             max_entries = 10000\n\
+             max_pages_hard_cap = 5\n\
+             sqlite_page_cache_kib = 2048\n\
+             [ttl_seconds]\n\
+             search = {search}\n\
+             videos = 86400\n\
+             channels = 604800\n\
+             playlists = 604800\n\
+             playlist_items = 86400\n\
+             transcript = {transcript}\n"
+        )
+    }
+
+    #[test]
+    fn default_toml_sets_thirty_day_transcript_ttl() {
+        let default_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml"));
+        let cfg = Config::load(default_path).unwrap();
+        assert_eq!(cfg.ttl_seconds.search, 3_600);
+        assert_eq!(cfg.ttl_seconds.videos, 86_400);
+        assert_eq!(cfg.ttl_seconds.channels, 604_800);
+        assert_eq!(cfg.ttl_seconds.playlists, 604_800);
+        assert_eq!(cfg.ttl_seconds.playlist_items, 86_400);
+        assert_eq!(cfg.ttl_seconds.transcript, 2_592_000);
+    }
+
+    #[test]
+    fn custom_transcript_ttl_override_is_accepted() {
+        for ttl in [1_i64, 7_200, 604_800] {
+            let body = config_toml_with_ttls("3600", &ttl.to_string());
+            let (dir, path) = write_temp_config("ttl-ok", &body);
+            let cfg = Config::load(&path).unwrap();
+            assert_eq!(cfg.ttl_seconds.transcript, ttl);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn non_positive_ttls_are_rejected_cleanly() {
+        for (search, transcript, expected_field, expected_val) in [
+            ("3600", "0", "transcript", 0),
+            ("3600", "-60", "transcript", -60),
+            ("0", "2592000", "search", 0),
+            ("-1", "2592000", "search", -1),
+        ] {
+            let body = config_toml_with_ttls(search, transcript);
+            let (dir, path) = write_temp_config("ttl-nonpos", &body);
+            let err = Config::load(&path).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ConfigError::InvalidTtl { field, value }
+                    if field == expected_field && value == expected_val
+                ),
+                "unexpected error for ({search}, {transcript}): {err}"
+            );
+            assert!(err
+                .to_string()
+                .contains(&format!("ttl_seconds.{expected_field}")));
+            assert!(err.to_string().contains("> 0"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn non_integer_transcript_ttl_is_rejected_cleanly() {
+        for bad in ["\"30d\"", "1.5", "true"] {
+            let body = config_toml_with_ttls("3600", bad);
+            let (dir, path) = write_temp_config("ttl-badtype", &body);
+            let err = Config::load(&path).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::Parse(_)),
+                "expected Parse error for {bad}, got: {err}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

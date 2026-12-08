@@ -381,7 +381,7 @@ impl YoutubeServer {
 impl YoutubeServer {
     #[tool(
         name = "youtube_transcript",
-        description = "Experimental: public Show transcript text or an SRT/VTT caption file. Unofficial and undocumented — not a Data API method; can break. Do not use for discovery or captions.download. Quota: 1 local transcript fetch; a cached repeat costs 0."
+        description = "Experimental: public Show transcript text or an SRT/VTT caption file. Unofficial and undocumented — not a Data API method; can break. Do not use for discovery or captions.download. Quota: 1 local transcript fetch; cached for 30 days by default (repeat costs 0; bypass_cache: true refreshes)."
     )]
     async fn youtube_transcript(
         &self,
