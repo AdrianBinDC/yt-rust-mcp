@@ -39,9 +39,9 @@ Names mirror the API method and the outcome. Bodies are synthetic.
 |---|---|
 | Request build | default `part`, page size 25, auth-only and unknown arguments, `videos.list` paging refusal |
 | Call path | a second identical search is a cache hit and does not debit again; two pages merge `items` and debit twice |
-| Quota ledger | debit stops at the budget, resets on a new day, and `search` does not change `non_search` |
+| Quota ledger | debit stops at the budget, resets on a new day, `search` does not change `non_search`, and `youtube_quota_status` reports fresh/partial/exhausted/rolled-over counters and cache occupancy with zero HTTP calls or debit |
 | Errors | `quotaExceeded` JSON maps to status and reason; the message does not contain an API key |
 | Tools | refusal still happens after the MCP JSON path; prompt files name the read-only rules |
-| Process | default log filter is `warn`; stdio answers initialize and `tools/list` without calling YouTube; HTTP smoke hits `/health` and initialize on a local bind |
+| Process | default log filter is `warn`; stdio answers initialize, `tools/list`, and `youtube_quota_status` without calling YouTube; HTTP smoke hits `/health` and initialize on a local bind |
 
 Manual smoke against a real key is **allowed for a human**, outside the test suite (a `cargo run` check). It is **not** a unit test.

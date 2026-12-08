@@ -1,6 +1,51 @@
 use crate::error::ToolError;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use std::path::Path;
+
+#[derive(Debug, Clone, Copy)]
+pub struct QuotaLimits {
+    pub search_budget: i64,
+    pub non_search_budget: i64,
+    pub transcript_budget: i64,
+    pub transcript_enabled: bool,
+    pub max_entries: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CounterStatus {
+    pub spent: i64,
+    pub budget: i64,
+    pub remaining: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TranscriptCounterStatus {
+    pub enabled: bool,
+    pub spent: i64,
+    pub budget: i64,
+    pub remaining: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CountersStatus {
+    pub search: CounterStatus,
+    pub non_search: CounterStatus,
+    pub transcript: TranscriptCounterStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CacheStatus {
+    pub entries: i64,
+    pub max_entries: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuotaStatus {
+    pub quota_day: String,
+    pub counters: CountersStatus,
+    pub cache: CacheStatus,
+}
 
 pub struct Store {
     conn: Connection,
@@ -79,10 +124,7 @@ impl Store {
                 params![key, body, expires_at, now],
             )
             .map_err(|e| ToolError::Store(e.to_string()))?;
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM cache", [], |row| row.get(0))
-            .map_err(|e| ToolError::Store(e.to_string()))?;
+        let count = self.cache_count()?;
         if count > max_entries {
             self.conn
                 .execute(
@@ -94,6 +136,47 @@ impl Store {
                 .map_err(|e| ToolError::Store(e.to_string()))?;
         }
         Ok(())
+    }
+
+    /// Total rows currently in SQLite `cache` (matches `put`'s `max_entries` cap;
+    /// expired rows are removed lazily on `get_fresh` or evicted via LRU in `put`).
+    pub fn cache_count(&self) -> Result<i64, ToolError> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM cache", [], |row| row.get(0))
+            .map_err(|e| ToolError::Store(e.to_string()))
+    }
+
+    /// Read-only snapshot of daily quota counters and cache occupancy for `today` (PT `YYYY-MM-DD`).
+    pub fn quota_status(&self, today: &str, limits: QuotaLimits) -> Result<QuotaStatus, ToolError> {
+        let search_spent = self.spent_today("search", today)?;
+        let non_search_spent = self.spent_today("non_search", today)?;
+        let transcript_spent = self.spent_today("transcript", today)?;
+        let entries = self.cache_count()?;
+        Ok(QuotaStatus {
+            quota_day: today.to_string(),
+            counters: CountersStatus {
+                search: CounterStatus {
+                    spent: search_spent,
+                    budget: limits.search_budget,
+                    remaining: (limits.search_budget - search_spent).max(0),
+                },
+                non_search: CounterStatus {
+                    spent: non_search_spent,
+                    budget: limits.non_search_budget,
+                    remaining: (limits.non_search_budget - non_search_spent).max(0),
+                },
+                transcript: TranscriptCounterStatus {
+                    enabled: limits.transcript_enabled,
+                    spent: transcript_spent,
+                    budget: limits.transcript_budget,
+                    remaining: (limits.transcript_budget - transcript_spent).max(0),
+                },
+            },
+            cache: CacheStatus {
+                entries,
+                max_entries: limits.max_entries,
+            },
+        })
     }
 
     pub fn can_spend(
@@ -238,5 +321,179 @@ mod tests {
         let err = store.debit("transcript", 1, 0, "2026-11-01").unwrap_err();
         assert!(err.to_string().contains("transcript"));
         assert!(!err.to_string().contains("non_search"));
+    }
+
+    fn default_limits(transcript_enabled: bool, max_entries: i64) -> QuotaLimits {
+        QuotaLimits {
+            search_budget: 100,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            transcript_enabled,
+            max_entries,
+        }
+    }
+
+    #[test]
+    fn quota_status_fresh_day_reports_zero_spent_and_is_read_only() {
+        let store = temp_store();
+        let status = store
+            .quota_status("2026-11-01", default_limits(false, 10_000))
+            .unwrap();
+        assert_eq!(status.quota_day, "2026-11-01");
+        assert_eq!(
+            status.counters.search,
+            CounterStatus {
+                spent: 0,
+                budget: 100,
+                remaining: 100,
+            }
+        );
+        assert_eq!(
+            status.counters.non_search,
+            CounterStatus {
+                spent: 0,
+                budget: 10_000,
+                remaining: 10_000,
+            }
+        );
+        assert_eq!(
+            status.counters.transcript,
+            TranscriptCounterStatus {
+                enabled: false,
+                spent: 0,
+                budget: 200,
+                remaining: 200,
+            }
+        );
+        assert_eq!(
+            status.cache,
+            CacheStatus {
+                entries: 0,
+                max_entries: 10_000,
+            }
+        );
+
+        // Calling quota_status on a fresh store must not write any rows.
+        let quota_rows: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM quota", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(quota_rows, 0);
+    }
+
+    #[test]
+    fn quota_status_reports_partial_exhausted_and_clamped_counters() {
+        let store = temp_store();
+        store.debit("search", 10, 10, "2026-11-01").unwrap();
+        store.debit("non_search", 25, 100, "2026-11-01").unwrap();
+        store.debit("transcript", 7, 200, "2026-11-01").unwrap();
+
+        let limits = QuotaLimits {
+            search_budget: 10,
+            non_search_budget: 100,
+            transcript_budget: 5, // lower than spent to verify clamping at 0
+            transcript_enabled: true,
+            max_entries: 500,
+        };
+        let status = store.quota_status("2026-11-01", limits).unwrap();
+        assert_eq!(
+            status.counters.search,
+            CounterStatus {
+                spent: 10,
+                budget: 10,
+                remaining: 0,
+            }
+        );
+        assert_eq!(
+            status.counters.non_search,
+            CounterStatus {
+                spent: 25,
+                budget: 100,
+                remaining: 75,
+            }
+        );
+        assert_eq!(
+            status.counters.transcript,
+            TranscriptCounterStatus {
+                enabled: true,
+                spent: 7,
+                budget: 5,
+                remaining: 0,
+            }
+        );
+
+        // Calling quota_status repeatedly never debits any counter.
+        let second = store.quota_status("2026-11-01", limits).unwrap();
+        assert_eq!(second, status);
+    }
+
+    #[test]
+    fn quota_status_resets_counters_on_new_day() {
+        let store = temp_store();
+        store.debit("search", 12, 100, "2026-11-01").unwrap();
+        store.debit("non_search", 40, 10_000, "2026-11-01").unwrap();
+        store.debit("transcript", 5, 200, "2026-11-01").unwrap();
+
+        let limits = default_limits(true, 10_000);
+        let rolled = store.quota_status("2026-11-02", limits).unwrap();
+        assert_eq!(rolled.quota_day, "2026-11-02");
+        assert_eq!(rolled.counters.search.spent, 0);
+        assert_eq!(rolled.counters.search.remaining, 100);
+        assert_eq!(rolled.counters.non_search.spent, 0);
+        assert_eq!(rolled.counters.non_search.remaining, 10_000);
+        assert_eq!(rolled.counters.transcript.spent, 0);
+        assert_eq!(rolled.counters.transcript.remaining, 200);
+    }
+
+    #[test]
+    fn quota_status_tracks_cache_inserts_expiration_and_lru_eviction() {
+        let store = temp_store();
+        let limits = default_limits(false, 2);
+
+        assert_eq!(
+            store.quota_status("2026-11-01", limits).unwrap().cache,
+            CacheStatus {
+                entries: 0,
+                max_entries: 2,
+            }
+        );
+
+        // Insert two entries; overwriting an existing key keeps count at 2.
+        store.put("a", "{}", 200, 100, 2).unwrap();
+        store.put("b", "{}", 500, 101, 2).unwrap();
+        store.put("b", "{\"v\":2}", 500, 102, 2).unwrap();
+        assert_eq!(store.cache_count().unwrap(), 2);
+        assert_eq!(
+            store.quota_status("2026-11-01", limits).unwrap().cache,
+            CacheStatus {
+                entries: 2,
+                max_entries: 2,
+            }
+        );
+
+        // Expiring and reading "a" deletes it, reducing entries to 1.
+        assert!(store.get_fresh("a", 200).unwrap().is_none());
+        assert_eq!(
+            store.quota_status("2026-11-01", limits).unwrap().cache,
+            CacheStatus {
+                entries: 1,
+                max_entries: 2,
+            }
+        );
+
+        // Adding two more entries triggers LRU eviction down to max_entries = 2.
+        store.put("c", "{}", 600, 201, 2).unwrap();
+        store.put("d", "{}", 700, 202, 2).unwrap();
+        assert_eq!(
+            store.quota_status("2026-11-01", limits).unwrap().cache,
+            CacheStatus {
+                entries: 2,
+                max_entries: 2,
+            }
+        );
+        // Oldest entry ("b", last_used=102) was evicted; "c" and "d" remain fresh.
+        assert!(store.get_fresh("b", 205).unwrap().is_none());
+        assert!(store.get_fresh("c", 205).unwrap().is_some());
+        assert!(store.get_fresh("d", 205).unwrap().is_some());
     }
 }

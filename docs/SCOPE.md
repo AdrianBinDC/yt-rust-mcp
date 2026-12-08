@@ -15,6 +15,7 @@ A **lightweight Rust MCP server** that exposes **read-only** YouTube Data API v3
 | Channel details | `channels.list` | Channel metadata; uploads playlist id |
 | Playlists | `playlists.list` | Playlist metadata |
 | Playlist videos | `playlistItems.list` | Items inside a playlist |
+| Quota & cache status | none (local SQLite) | Inspect daily quota counters and SQLite cache occupancy (`youtube_quota_status`, read-only, zero network calls) |
 
 **Deferred (not v1):** `videoCategories.list`, `i18nLanguages.list`, `i18nRegions.list` — useful as label decoders only; core discoverability works without them.
 
