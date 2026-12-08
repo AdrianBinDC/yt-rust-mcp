@@ -240,4 +240,73 @@ mod tests {
         assert!(store.can_spend("search", 98, 100, "2026-11-01").unwrap());
         assert!(!store.can_spend("search", 99, 100, "2026-11-01").unwrap());
     }
+
+    #[test]
+    fn quota_status_reflects_live_calls_with_zero_http_or_debit() {
+        let path = std::env::temp_dir().join(format!(
+            "yt-call-status-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let store = Store::open(&path, 2048).unwrap();
+        let http = Fake {
+            hits: Mutex::new(vec![]),
+        };
+        let limits = crate::store::QuotaLimits {
+            search_budget: 100,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            transcript_enabled: false,
+            max_entries: 10_000,
+        };
+
+        let before = store.quota_status("2026-11-01", limits).unwrap();
+        assert_eq!(before.counters.search.spent, 0);
+        assert_eq!(before.cache.entries, 0);
+        assert_eq!(http.hits.lock().unwrap().len(), 0);
+
+        let search_req = prepare(Method::Search, &json!({"q": "rust"}), 5).unwrap();
+        execute(
+            &store,
+            &http,
+            search_req,
+            &ttl(),
+            100,
+            10_000,
+            1_000,
+            "2026-11-01",
+            10_000,
+        )
+        .unwrap();
+        let videos_req = prepare(Method::Videos, &json!({"id": "abc"}), 5).unwrap();
+        execute(
+            &store,
+            &http,
+            videos_req,
+            &ttl(),
+            100,
+            10_000,
+            1_001,
+            "2026-11-01",
+            10_000,
+        )
+        .unwrap();
+
+        assert_eq!(http.hits.lock().unwrap().len(), 2);
+        let after = store.quota_status("2026-11-01", limits).unwrap();
+        assert_eq!(after.counters.search.spent, 1);
+        assert_eq!(after.counters.search.remaining, 99);
+        assert_eq!(after.counters.non_search.spent, 1);
+        assert_eq!(after.counters.non_search.remaining, 9_999);
+        assert_eq!(after.cache.entries, 2);
+
+        // Inspecting status again makes zero HTTP calls and zero quota debits.
+        let again = store.quota_status("2026-11-01", limits).unwrap();
+        assert_eq!(again, after);
+        assert_eq!(http.hits.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
 }

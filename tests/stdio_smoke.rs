@@ -98,10 +98,18 @@ fn starts_and_answers_initialize_and_tools_list() {
     let (instructions, names) = roundtrip_tools_list(false);
     assert!(instructions.contains("Read-only"));
     assert!(
+        instructions.contains("youtube_quota_status"),
+        "{instructions}"
+    );
+    assert!(
         !instructions.contains("youtube_transcript"),
         "{instructions}"
     );
-    assert_eq!(names.len(), 5, "{names:?}");
+    assert_eq!(names.len(), 6, "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "youtube_quota_status"),
+        "{names:?}"
+    );
     assert!(
         !names.iter().any(|n| n == "youtube_transcript"),
         "{names:?}"
@@ -112,12 +120,116 @@ fn starts_and_answers_initialize_and_tools_list() {
 fn enable_flag_registers_transcript_and_mentions_it() {
     let (instructions, names) = roundtrip_tools_list(true);
     assert!(
+        instructions.contains("youtube_quota_status"),
+        "{instructions}"
+    );
+    assert!(
         instructions.contains("youtube_transcript"),
         "{instructions}"
     );
     assert!(instructions.contains("experimental"), "{instructions}");
-    assert_eq!(names.len(), 6, "{names:?}");
+    assert_eq!(names.len(), 7, "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "youtube_quota_status"),
+        "{names:?}"
+    );
     assert!(names.iter().any(|n| n == "youtube_transcript"), "{names:?}");
+}
+
+#[test]
+fn quota_status_tool_call_returns_budgets_without_network_or_debit() {
+    let cache = std::env::temp_dir().join(format!("yt-smoke-quota-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let mut child = bin()
+        .env("YOUTUBE_SEARCH_BUDGET", "42")
+        .env("YOUTUBE_NON_SEARCH_BUDGET", "500")
+        .env("YOUTUBE_TRANSCRIPT_BUDGET", "25")
+        .env("YT_RUST_MCP_CACHE_DIR", &cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                let _ = tx.send(v);
+            }
+        }
+    });
+
+    for msg in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"youtube_quota_status","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"youtube_quota_status"}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"youtube_quota_status","arguments":{"mine":true}}}"#,
+    ] {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    stdin.flush().unwrap();
+
+    let mut replies = std::collections::HashMap::new();
+    while replies.len() < 5 {
+        let v = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("no reply from server");
+        if let Some(id) = v["id"].as_i64() {
+            replies.insert(id, v);
+        }
+    }
+
+    let quota_tool = replies[&2]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "youtube_quota_status")
+        .expect("youtube_quota_status missing from tools/list");
+    let desc = quota_tool["description"].as_str().unwrap();
+    assert!(desc.contains("Quota: 0"), "description: {desc}");
+    assert!(desc.contains("Do not use"), "description: {desc}");
+
+    let first_result = &replies[&3]["result"];
+    assert_ne!(first_result["isError"], true, "{first_result}");
+    let first_text = first_result["content"][0]["text"].as_str().unwrap();
+    let first_body: serde_json::Value = serde_json::from_str(first_text).unwrap();
+    let day = first_body["quota_day"].as_str().unwrap();
+    assert_eq!(day.len(), 10, "expected YYYY-MM-DD quota_day, got {day}");
+    assert_eq!(first_body["counters"]["search"]["spent"], 0);
+    assert_eq!(first_body["counters"]["search"]["budget"], 42);
+    assert_eq!(first_body["counters"]["search"]["remaining"], 42);
+    assert_eq!(first_body["counters"]["non_search"]["spent"], 0);
+    assert_eq!(first_body["counters"]["non_search"]["budget"], 500);
+    assert_eq!(first_body["counters"]["non_search"]["remaining"], 500);
+    assert_eq!(first_body["counters"]["transcript"]["enabled"], false);
+    assert_eq!(first_body["counters"]["transcript"]["spent"], 0);
+    assert_eq!(first_body["counters"]["transcript"]["budget"], 25);
+    assert_eq!(first_body["counters"]["transcript"]["remaining"], 25);
+    assert_eq!(first_body["cache"]["entries"], 0);
+    assert_eq!(first_body["cache"]["max_entries"], 10_000);
+
+    // Second call (omitted arguments) succeeds identically with zero debit.
+    let second_result = &replies[&4]["result"];
+    assert_ne!(second_result["isError"], true, "{second_result}");
+    let second_body: serde_json::Value =
+        serde_json::from_str(second_result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(second_body, first_body);
+
+    // Unknown argument is refused as a tool error.
+    let bad_result = &replies[&5]["result"];
+    assert_eq!(bad_result["isError"], true, "{bad_result}");
+    let bad_text = bad_result["content"][0]["text"].as_str().unwrap();
+    assert!(bad_text.contains("unknown parameter: mine"), "{bad_text}");
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "server exited with {status}");
+    let _ = std::fs::remove_dir_all(&cache);
 }
 
 #[test]

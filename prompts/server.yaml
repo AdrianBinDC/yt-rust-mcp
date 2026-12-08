@@ -6,6 +6,7 @@ rules: |
   No uploads, no edits, no OAuth, no comments, no live chat.
   Prefer an id lookup over youtube_search when the id is already known.
   youtube_search spends the search counter. The other Data API tools spend non_search.
+  youtube_quota_status inspects today's local daily budgets and cache counts without calling YouTube or spending quota.
 
 transcript: |
   youtube_transcript is experimental and unsupported. It reads YouTube's public

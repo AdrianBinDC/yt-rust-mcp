@@ -1,11 +1,11 @@
 use crate::call::execute;
 use crate::config::Config;
 use crate::error::ToolError;
-use crate::store::Store;
+use crate::store::{QuotaLimits, Store};
 use crate::transcript::execute::{execute as transcript_execute, ReqwestTranscript};
 use crate::youtube::{prepare, Method, ReqwestYoutube};
 use jiff::tz::TimeZone;
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
@@ -19,6 +19,12 @@ use std::sync::Mutex;
 /// (not null) because `prepare` treats any present key as set.
 fn to_args(args: &impl Serialize) -> Result<Value, rmcp::ErrorData> {
     serde_json::to_value(args).map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))
+}
+
+/// Convert a UTC timestamp to YouTube's Pacific Time quota day (`YYYY-MM-DD`).
+fn quota_day_for_timestamp(ts: Timestamp) -> Result<String, ToolError> {
+    let tz = TimeZone::get("America/Los_Angeles").map_err(|e| ToolError::Store(e.to_string()))?;
+    Ok(ZonedDateTime::new(ts, tz).date().to_string())
 }
 
 #[derive(Clone)]
@@ -39,7 +45,7 @@ impl YoutubeServer {
         transcript_http: Option<ReqwestTranscript>,
         instructions: String,
     ) -> Self {
-        let mut tool_router = Self::data_api_router();
+        let mut tool_router = Self::data_api_router() + Self::status_router();
         if config.enable_transcript {
             tool_router += Self::transcript_router();
         }
@@ -116,6 +122,59 @@ impl YoutubeServer {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let this = self.clone();
         let outcome = tokio::task::spawn_blocking(move || this.run_transcript(args))
+            .await
+            .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
+        match outcome {
+            Ok(body) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                body.to_string(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
+                err.to_string(),
+            )])),
+        }
+    }
+
+    /// Blocking: read-only SQLite lookup, zero external HTTP calls. Call only from spawn_blocking.
+    fn run_quota_status(&self, args: QuotaStatusArgs) -> Result<Value, ToolError> {
+        self.run_quota_status_at(&args, Timestamp::now())
+    }
+
+    fn run_quota_status_at(
+        &self,
+        args: &QuotaStatusArgs,
+        ts: Timestamp,
+    ) -> Result<Value, ToolError> {
+        prepare_quota_status(args)?;
+        let today = quota_day_for_timestamp(ts)?;
+        let store = self
+            .store
+            .lock()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        let status = store.quota_status(
+            &today,
+            QuotaLimits {
+                search_budget: self.config.search_budget,
+                non_search_budget: self.config.non_search_budget,
+                transcript_budget: self.config.transcript_budget,
+                transcript_enabled: self.config.enable_transcript,
+                max_entries: self.config.max_entries,
+            },
+        )?;
+        tracing::debug!(
+            tool = "youtube_quota_status",
+            quota_day = %status.quota_day,
+            cache_entries = status.cache.entries,
+            "quota status"
+        );
+        serde_json::to_value(status).map_err(|e| ToolError::Store(e.to_string()))
+    }
+
+    async fn finish_quota_status(
+        &self,
+        args: QuotaStatusArgs,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let this = self.clone();
+        let outcome = tokio::task::spawn_blocking(move || this.run_quota_status(args))
             .await
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
@@ -298,6 +357,21 @@ struct TranscriptArgs {
     bypass_cache: Option<bool>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct QuotaStatusArgs {
+    /// Any key not declared here. Hidden from the schema, kept so it can be refused.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    extra: Map<String, Value>,
+}
+
+fn prepare_quota_status(args: &QuotaStatusArgs) -> Result<(), ToolError> {
+    if let Some(name) = args.extra.keys().next() {
+        return Err(ToolError::UnknownParam(name.clone()));
+    }
+    Ok(())
+}
+
 /// Returns (video_id, lang, format, bypass_cache). Format and id shape are
 /// validated later by `execute`.
 fn prepare_transcript(
@@ -374,6 +448,20 @@ impl YoutubeServer {
         Parameters(args): Parameters<PlaylistItemsArgs>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.finish(Method::PlaylistItems, to_args(&args)?).await
+    }
+}
+
+#[tool_router(router = status_router)]
+impl YoutubeServer {
+    #[tool(
+        name = "youtube_quota_status",
+        description = "Use to inspect today's PT quota day, remaining local daily budgets (search, non_search, transcript), and SQLite cache entry count before running calls. Do not use to query Google Cloud Monitoring or fetch YouTube data. Quota: 0 (read-only local SQLite check, zero network calls)."
+    )]
+    async fn youtube_quota_status(
+        &self,
+        Parameters(args): Parameters<QuotaStatusArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.finish_quota_status(args).await
     }
 }
 
@@ -482,9 +570,11 @@ mod tests {
         let schema = |s: schemars::Schema| serde_json::to_string(&s).unwrap();
         let videos = schema(schemars::schema_for!(VideosArgs));
         let search = schema(schemars::schema_for!(SearchArgs));
+        let quota = schema(schemars::schema_for!(QuotaStatusArgs));
         for hidden in ["forMine", "mine", "maxResults", "extra"] {
             assert!(!videos.contains(hidden), "videos schema leaks {hidden}");
             assert!(!search.contains(hidden), "search schema leaks {hidden}");
+            assert!(!quota.contains(hidden), "quota schema leaks {hidden}");
         }
         for paging in ["max_results", "max_pages", "page_token"] {
             assert!(!videos.contains(paging), "videos schema leaks {paging}");
@@ -531,21 +621,142 @@ mod tests {
     }
 
     #[test]
+    fn quota_status_prompt_names_the_rules() {
+        let prompt = include_str!("../prompts/tools/youtube_quota_status.md");
+        assert!(prompt.contains("When to use"));
+        assert!(prompt.contains("When not to use"));
+        assert!(prompt.contains("Quota"));
+        assert!(prompt.contains("0"));
+        let yaml = include_str!("../prompts/server.yaml");
+        assert!(yaml.contains("youtube_quota_status"));
+    }
+
+    #[test]
+    fn quota_status_refuses_an_unknown_argument() {
+        let args: QuotaStatusArgs =
+            serde_json::from_value(serde_json::json!({"mine": true})).unwrap();
+        let err = prepare_quota_status(&args).unwrap_err();
+        assert!(matches!(err, ToolError::UnknownParam(name) if name == "mine"));
+    }
+
+    #[test]
+    fn quota_day_rolls_over_at_pacific_midnight() {
+        // PST (UTC-8): 2026-11-02T07:59:59Z is still 2026-11-01 23:59:59 PT.
+        let before_pst: Timestamp = "2026-11-02T07:59:59Z".parse().unwrap();
+        let at_pst: Timestamp = "2026-11-02T08:00:00Z".parse().unwrap();
+        assert_eq!(quota_day_for_timestamp(before_pst).unwrap(), "2026-11-01");
+        assert_eq!(quota_day_for_timestamp(at_pst).unwrap(), "2026-11-02");
+
+        // PDT (UTC-7): 2026-07-02T06:59:59Z is still 2026-07-01 23:59:59 PT.
+        let before_pdt: Timestamp = "2026-07-02T06:59:59Z".parse().unwrap();
+        let at_pdt: Timestamp = "2026-07-02T07:00:00Z".parse().unwrap();
+        assert_eq!(quota_day_for_timestamp(before_pdt).unwrap(), "2026-07-01");
+        assert_eq!(quota_day_for_timestamp(at_pdt).unwrap(), "2026-07-02");
+    }
+
+    #[test]
+    fn run_quota_status_at_reports_pt_rollover_without_debit() {
+        let path = std::env::temp_dir().join(format!(
+            "yt-server-quota-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let store = Store::open(&path, 2048).unwrap();
+        store.debit("search", 3, 100, "2026-11-01").unwrap();
+        store.debit("non_search", 12, 10_000, "2026-11-01").unwrap();
+        store.debit("transcript", 4, 200, "2026-11-01").unwrap();
+        store.put("k1", "{}", 9_999, 1_000, 50).unwrap();
+
+        let config = Config {
+            search_budget: 100,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            max_entries: 50,
+            max_pages_hard_cap: 5,
+            sqlite_page_cache_kib: 2048,
+            ttl_seconds: crate::config::TtlSeconds {
+                search: 3600,
+                videos: 86400,
+                channels: 604800,
+                playlists: 604800,
+                playlist_items: 86400,
+                transcript: 86400,
+            },
+            cache_dir: std::env::temp_dir(),
+            db_path: path.clone(),
+            prompts_dir: std::path::PathBuf::from("prompts"),
+            enable_transcript: false,
+            transcript_default_lang: None,
+        };
+        let http = ReqwestYoutube::new("dummy-key".to_string()).unwrap();
+        let server = YoutubeServer::new(config, store, http, None, "instructions".to_string());
+
+        let before_midnight: Timestamp = "2026-11-02T07:59:59Z".parse().unwrap();
+        let first = server
+            .run_quota_status_at(&QuotaStatusArgs::default(), before_midnight)
+            .unwrap();
+        assert_eq!(first["quota_day"], "2026-11-01");
+        assert_eq!(first["counters"]["search"]["spent"], 3);
+        assert_eq!(first["counters"]["search"]["budget"], 100);
+        assert_eq!(first["counters"]["search"]["remaining"], 97);
+        assert_eq!(first["counters"]["non_search"]["spent"], 12);
+        assert_eq!(first["counters"]["non_search"]["remaining"], 9988);
+        assert_eq!(first["counters"]["transcript"]["enabled"], false);
+        assert_eq!(first["counters"]["transcript"]["spent"], 4);
+        assert_eq!(first["counters"]["transcript"]["remaining"], 196);
+        assert_eq!(first["cache"]["entries"], 1);
+        assert_eq!(first["cache"]["max_entries"], 50);
+
+        // Calling again at the same timestamp does not debit any counter.
+        let second = server
+            .run_quota_status_at(&QuotaStatusArgs::default(), before_midnight)
+            .unwrap();
+        assert_eq!(second, first);
+
+        // Crossing PT midnight resets reported spent to 0 and remaining to full budget.
+        let after_midnight: Timestamp = "2026-11-02T08:00:00Z".parse().unwrap();
+        let rolled = server
+            .run_quota_status_at(&QuotaStatusArgs::default(), after_midnight)
+            .unwrap();
+        assert_eq!(rolled["quota_day"], "2026-11-02");
+        assert_eq!(rolled["counters"]["search"]["spent"], 0);
+        assert_eq!(rolled["counters"]["search"]["remaining"], 100);
+        assert_eq!(rolled["counters"]["non_search"]["spent"], 0);
+        assert_eq!(rolled["counters"]["non_search"]["remaining"], 10_000);
+        assert_eq!(rolled["counters"]["transcript"]["spent"], 0);
+        assert_eq!(rolled["counters"]["transcript"]["remaining"], 200);
+        assert_eq!(rolled["cache"]["entries"], 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn data_api_router_omits_transcript_until_composed() {
-        let data = YoutubeServer::data_api_router();
-        let names: Vec<_> = data
+        let default_tools = YoutubeServer::data_api_router() + YoutubeServer::status_router();
+        let names: Vec<_> = default_tools
             .list_all()
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
-        assert_eq!(names.len(), 5, "{names:?}");
+        assert_eq!(names.len(), 6, "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "youtube_quota_status"),
+            "{names:?}"
+        );
         assert!(!names.iter().any(|n| n == "youtube_transcript"));
-        let both = data + YoutubeServer::transcript_router();
-        let names: Vec<_> = both
+        let all = default_tools + YoutubeServer::transcript_router();
+        let names: Vec<_> = all
             .list_all()
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
+        assert_eq!(names.len(), 7, "{names:?}");
         assert!(names.iter().any(|n| n == "youtube_transcript"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "youtube_quota_status"),
+            "{names:?}"
+        );
     }
 }
