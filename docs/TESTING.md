@@ -12,9 +12,16 @@
 
 ```
 fixtures/youtube/
+  channels.list.ok.json
+  channels.list.empty.json
+  channels.list.no-uploads.json
+  playlistItems.list.ok.json
+  playlistItems.list.page2.json
+  playlistItems.list.empty.json
   search.list.ok.json
   search.list.page2.json
   videos.list.ok.json
+  videos.list.recent.json
   error.quotaExceeded.json
   error.forbidden.json
   transcript.timed.json
@@ -31,7 +38,7 @@ Transcript tests render the saved timed list and never call YouTube.
 
 Names mirror the API method and the outcome. Bodies are synthetic.
 
-`search.list.ok.json`, `search.list.page2.json`, and `videos.list.ok.json` feed the call-path tests. `error.quotaExceeded.json` feeds the Google error mapper. `error.forbidden.json` is saved and is not loaded by a test.
+`search.list.ok.json`, `search.list.page2.json`, and `videos.list.ok.json` feed the call-path tests. `channels.list.*.json`, `playlistItems.list.*.json`, and `videos.list.recent.json` feed the `youtube_channel_recent` tests. `error.quotaExceeded.json` and `error.forbidden.json` feed the Google error mapper and upstream error tests.
 
 ## What the suite covers
 
@@ -39,6 +46,7 @@ Names mirror the API method and the outcome. Bodies are synthetic.
 |---|---|
 | Request build | default `part`, page size 25, auth-only and unknown arguments, `videos.list` paging refusal |
 | Call path | a second identical search is a cache hit and does not debit again; two pages merge `items` and debit twice |
+| Channel recent | `for_handle` and `channel_id` resolution, optional batched `videos.list` enrichment, early `published_after` cutoff without fetching page 2, SQLite cache hit + `bypass_cache`, mid-chain quota exhaustion, empty uploads, unknown channel, missing uploads playlist, and Google error mapping |
 | Quota ledger | debit stops at the budget, resets on a new day, `search` does not change `non_search`, and `youtube_quota_status` reports fresh/partial/exhausted/rolled-over counters and cache occupancy with zero HTTP calls or debit |
 | Errors | `quotaExceeded` JSON maps to status and reason; the message does not contain an API key |
 | Tools | refusal still happens after the MCP JSON path; prompt files name the read-only rules |

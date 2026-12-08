@@ -127,7 +127,7 @@ pub struct CallRequest {
     pub bypass_cache: bool,
 }
 
-const AUTH_ONLY: &[&str] = &[
+pub const AUTH_ONLY: &[&str] = &[
     "mine",
     "forMine",
     "myRating",
@@ -138,6 +138,16 @@ const AUTH_ONLY: &[&str] = &[
     "onBehalfOfContentOwner",
     "onBehalfOfContentOwnerChannel",
 ];
+
+/// Refuse any parameter that requires OAuth or content-owner credentials.
+pub fn check_auth_only(obj: &serde_json::Map<String, Value>) -> Result<(), ToolError> {
+    for name in AUTH_ONLY {
+        if obj.contains_key(*name) {
+            return Err(ToolError::AuthOnlyParam((*name).to_string()));
+        }
+    }
+    Ok(())
+}
 
 /// Tool-facing argument names per method (snake_case only). Anything else is
 /// refused so a typo or camelCase alias never silently changes the request.
@@ -197,11 +207,7 @@ fn allowed_args(method: Method) -> &'static [&'static str] {
 
 pub fn prepare(method: Method, raw: &Value, hard_cap: u32) -> Result<CallRequest, ToolError> {
     let mut obj = raw.as_object().cloned().unwrap_or_default();
-    for name in AUTH_ONLY {
-        if obj.contains_key(*name) {
-            return Err(ToolError::AuthOnlyParam((*name).to_string()));
-        }
-    }
+    check_auth_only(&obj)?;
     if method == Method::Videos {
         for name in [
             "max_results",

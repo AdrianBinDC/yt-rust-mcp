@@ -159,9 +159,14 @@ fn env_trimmed(name: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::Mutex;
+
+    // Serialize tests that mutate process-wide env vars like YT_RUST_MCP_CACHE_DIR.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn env_budget_overrides_toml() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("yt-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("default.toml");
@@ -205,6 +210,7 @@ mod tests {
 
     #[test]
     fn default_transcript_language_comes_from_env() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("yt-cfg-lang-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("default.toml");

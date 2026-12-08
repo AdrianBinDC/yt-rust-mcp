@@ -1,0 +1,14 @@
+{
+  "kind": "youtube#channelListResponse",
+  "items": [
+    {
+      "id": "UC_no_uploads",
+      "snippet": {
+        "title": "No Uploads Channel"
+      },
+      "contentDetails": {
+        "relatedPlaylists": {}
+      }
+    }
+  ]
+}

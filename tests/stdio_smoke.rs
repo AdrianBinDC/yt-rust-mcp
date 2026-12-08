@@ -98,6 +98,10 @@ fn starts_and_answers_initialize_and_tools_list() {
     let (instructions, names) = roundtrip_tools_list(false);
     assert!(instructions.contains("Read-only"));
     assert!(
+        instructions.contains("youtube_channel_recent"),
+        "{instructions}"
+    );
+    assert!(
         instructions.contains("youtube_quota_status"),
         "{instructions}"
     );
@@ -105,7 +109,11 @@ fn starts_and_answers_initialize_and_tools_list() {
         !instructions.contains("youtube_transcript"),
         "{instructions}"
     );
-    assert_eq!(names.len(), 6, "{names:?}");
+    assert_eq!(names.len(), 7, "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "youtube_channel_recent"),
+        "{names:?}"
+    );
     assert!(
         names.iter().any(|n| n == "youtube_quota_status"),
         "{names:?}"
@@ -120,6 +128,10 @@ fn starts_and_answers_initialize_and_tools_list() {
 fn enable_flag_registers_transcript_and_mentions_it() {
     let (instructions, names) = roundtrip_tools_list(true);
     assert!(
+        instructions.contains("youtube_channel_recent"),
+        "{instructions}"
+    );
+    assert!(
         instructions.contains("youtube_quota_status"),
         "{instructions}"
     );
@@ -128,7 +140,11 @@ fn enable_flag_registers_transcript_and_mentions_it() {
         "{instructions}"
     );
     assert!(instructions.contains("experimental"), "{instructions}");
-    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(names.len(), 8, "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "youtube_channel_recent"),
+        "{names:?}"
+    );
     assert!(
         names.iter().any(|n| n == "youtube_quota_status"),
         "{names:?}"

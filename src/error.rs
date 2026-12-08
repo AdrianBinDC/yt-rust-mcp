@@ -16,10 +16,20 @@ pub enum ToolError {
     VideosListPaging(String),
     #[error("missing required selector: {0}")]
     MissingSelector(&'static str),
+    #[error("provide either channel_id or for_handle, not both")]
+    ConflictingChannelSelector,
     #[error("max_pages {got} exceeds hard cap {cap}")]
     MaxPages { got: u32, cap: u32 },
     #[error("max_results {got} exceeds 50")]
     MaxResults { got: u32 },
+    #[error("max_results must be between 1 and 50 (got {got})")]
+    MaxResultsOutOfRange { got: u32 },
+    #[error("invalid {name}: {reason}")]
+    InvalidParam { name: &'static str, reason: String },
+    #[error("channel not found: {0}")]
+    ChannelNotFound(String),
+    #[error("channel {0} has no uploads playlist")]
+    MissingUploadsPlaylist(String),
     #[error("YouTube API error {status}: {reason}")]
     Google { status: u16, reason: String },
     #[error("YouTube HTTP {status}: unreadable error body")]

@@ -1,0 +1,63 @@
+{
+  "kind": "youtube#playlistItemListResponse",
+  "nextPageToken": "PAGE2",
+  "items": [
+    {
+      "snippet": {
+        "publishedAt": "2026-03-15T12:00:00Z",
+        "title": "Recent Talk 1",
+        "description": "First recent talk summary",
+        "thumbnails": {
+          "high": {
+            "url": "https://i.ytimg.com/vi/vid1/hqdefault.jpg"
+          }
+        },
+        "resourceId": {
+          "videoId": "vid1"
+        }
+      },
+      "contentDetails": {
+        "videoId": "vid1",
+        "videoPublishedAt": "2026-03-15T12:00:00Z"
+      }
+    },
+    {
+      "snippet": {
+        "publishedAt": "2026-03-12T08:00:00Z",
+        "title": "Recent Talk 2",
+        "description": "Second recent talk summary",
+        "thumbnails": {
+          "medium": {
+            "url": "https://i.ytimg.com/vi/vid2/mqdefault.jpg"
+          }
+        },
+        "resourceId": {
+          "videoId": "vid2"
+        }
+      },
+      "contentDetails": {
+        "videoId": "vid2",
+        "videoPublishedAt": "2026-03-12T08:00:00Z"
+      }
+    },
+    {
+      "snippet": {
+        "publishedAt": "2026-03-05T10:00:00Z",
+        "title": "Older Talk 3",
+        "description": "Third talk before cutoff",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/vid3/default.jpg"
+          }
+        },
+        "resourceId": {
+          "videoId": "vid3"
+        }
+      },
+      "contentDetails": {
+        "videoId": "vid3",
+        "videoPublishedAt": "2026-03-05T10:00:00Z"
+      }
+    }
+  ]
+}

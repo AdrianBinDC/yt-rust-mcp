@@ -1,4 +1,5 @@
 use crate::call::execute;
+use crate::channel_recent::{execute_channel_recent, prepare_channel_recent, ChannelRecentArgs};
 use crate::config::Config;
 use crate::error::ToolError;
 use crate::store::{QuotaLimits, Store};
@@ -82,6 +83,50 @@ impl YoutubeServer {
             &today,
             self.config.max_entries,
         )
+    }
+
+    /// Blocking, like `run`: call only from spawn_blocking.
+    fn run_channel_recent(&self, args: ChannelRecentArgs) -> Result<Value, ToolError> {
+        let request = prepare_channel_recent(&args)?;
+        let tz =
+            TimeZone::get("America/Los_Angeles").map_err(|e| ToolError::Store(e.to_string()))?;
+        let now_zoned = ZonedDateTime::now().with_time_zone(tz);
+        let today = now_zoned.date().to_string();
+        let now = now_zoned.timestamp().as_second();
+        let store = self
+            .store
+            .lock()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        execute_channel_recent(
+            &store,
+            self.http.as_ref(),
+            &request,
+            &self.config.ttl_seconds,
+            self.config.search_budget,
+            self.config.non_search_budget,
+            self.config.max_pages_hard_cap,
+            now,
+            &today,
+            self.config.max_entries,
+        )
+    }
+
+    async fn finish_channel_recent(
+        &self,
+        args: ChannelRecentArgs,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let this = self.clone();
+        let outcome = tokio::task::spawn_blocking(move || this.run_channel_recent(args))
+            .await
+            .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
+        match outcome {
+            Ok(body) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                body.to_string(),
+            )])),
+            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
+                err.to_string(),
+            )])),
+        }
     }
 
     /// Blocking, like `run`: call only from spawn_blocking.
@@ -449,6 +494,17 @@ impl YoutubeServer {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.finish(Method::PlaylistItems, to_args(&args)?).await
     }
+
+    #[tool(
+        name = "youtube_channel_recent",
+        description = "Use to list recent uploads for a channel by channel_id or for_handle, with optional published_after cutoff and video details enrichment. Do not use for keyword search across YouTube or arbitrary playlists. Quota: 1-3 non_search calls uncached (0 on cache hit); never spends search."
+    )]
+    async fn youtube_channel_recent(
+        &self,
+        Parameters(args): Parameters<ChannelRecentArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.finish_channel_recent(args).await
+    }
 }
 
 #[tool_router(router = status_router)]
@@ -733,6 +789,54 @@ mod tests {
     }
 
     #[test]
+    fn channel_recent_prompt_schema_and_tool_description_follow_rules() {
+        let prompt = include_str!("../prompts/tools/youtube_channel_recent.md");
+        assert!(prompt.contains("When to use"));
+        assert!(prompt.contains("When not to use"));
+        assert!(prompt.contains("Quota"));
+        assert!(prompt.contains("non_search"));
+
+        let schema = serde_json::to_string(&schemars::schema_for!(ChannelRecentArgs)).unwrap();
+        for hidden in ["forMine", "mine", "maxResults", "extra"] {
+            assert!(
+                !schema.contains(hidden),
+                "channel_recent schema leaks {hidden}"
+            );
+        }
+        for exposed in [
+            "channel_id",
+            "for_handle",
+            "max_results",
+            "published_after",
+            "include_video_details",
+            "bypass_cache",
+        ] {
+            assert!(
+                schema.contains(exposed),
+                "channel_recent schema missing {exposed}"
+            );
+        }
+
+        let router = YoutubeServer::data_api_router();
+        let tool = router
+            .list_all()
+            .into_iter()
+            .find(|t| t.name == "youtube_channel_recent")
+            .expect("youtube_channel_recent must be registered");
+        let desc = tool.description.as_deref().unwrap_or("");
+        assert!(desc.contains("Use to"), "missing when to use: {desc}");
+        assert!(
+            desc.contains("Do not use"),
+            "missing when not to use: {desc}"
+        );
+        assert!(desc.contains("Quota:"), "missing quota hint: {desc}");
+        assert!(
+            desc.contains("non_search"),
+            "missing non_search hint: {desc}"
+        );
+    }
+
+    #[test]
     fn data_api_router_omits_transcript_until_composed() {
         let default_tools = YoutubeServer::data_api_router() + YoutubeServer::status_router();
         let names: Vec<_> = default_tools
@@ -740,7 +844,11 @@ mod tests {
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
-        assert_eq!(names.len(), 6, "{names:?}");
+        assert_eq!(names.len(), 7, "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "youtube_channel_recent"),
+            "{names:?}"
+        );
         assert!(
             names.iter().any(|n| n == "youtube_quota_status"),
             "{names:?}"
@@ -752,8 +860,12 @@ mod tests {
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
-        assert_eq!(names.len(), 7, "{names:?}");
+        assert_eq!(names.len(), 8, "{names:?}");
         assert!(names.iter().any(|n| n == "youtube_transcript"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "youtube_channel_recent"),
+            "{names:?}"
+        );
         assert!(
             names.iter().any(|n| n == "youtube_quota_status"),
             "{names:?}"

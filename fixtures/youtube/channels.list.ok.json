@@ -1,0 +1,17 @@
+{
+  "kind": "youtube#channelListResponse",
+  "items": [
+    {
+      "id": "UC_example_1",
+      "snippet": {
+        "title": "Example Engineering",
+        "customUrl": "@exampleEng"
+      },
+      "contentDetails": {
+        "relatedPlaylists": {
+          "uploads": "UU_example_1"
+        }
+      }
+    }
+  ]
+}

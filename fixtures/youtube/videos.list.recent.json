@@ -1,0 +1,53 @@
+{
+  "kind": "youtube#videoListResponse",
+  "items": [
+    {
+      "id": "vid1",
+      "snippet": {
+        "title": "Recent Talk 1",
+        "description": "First recent talk full description",
+        "publishedAt": "2026-03-15T12:00:00Z"
+      },
+      "contentDetails": {
+        "duration": "PT15M30S"
+      },
+      "statistics": {
+        "viewCount": "12345",
+        "likeCount": "678",
+        "commentCount": "90"
+      }
+    },
+    {
+      "id": "vid2",
+      "snippet": {
+        "title": "Recent Talk 2",
+        "description": "Second recent talk full description",
+        "publishedAt": "2026-03-12T08:00:00Z"
+      },
+      "contentDetails": {
+        "duration": "PT42M10S"
+      },
+      "statistics": {
+        "viewCount": "54321",
+        "likeCount": "2100",
+        "commentCount": "145"
+      }
+    },
+    {
+      "id": "vid3",
+      "snippet": {
+        "title": "Older Talk 3",
+        "description": "Third talk full description",
+        "publishedAt": "2026-03-05T10:00:00Z"
+      },
+      "contentDetails": {
+        "duration": "PT8M05S"
+      },
+      "statistics": {
+        "viewCount": "900",
+        "likeCount": "40",
+        "commentCount": "3"
+      }
+    }
+  ]
+}

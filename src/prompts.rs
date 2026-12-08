@@ -9,6 +9,7 @@ const CORE_TOOLS: &[&str] = &[
     "youtube_channels_list",
     "youtube_playlists_list",
     "youtube_playlist_items_list",
+    "youtube_channel_recent",
     "youtube_quota_status",
 ];
 
@@ -67,7 +68,7 @@ mod tests {
     #[test]
     fn without_transcript_omits_tool_and_paragraph() {
         let text = build_instructions(&sample(), false);
-        assert!(text.contains("Tools: youtube_search, youtube_videos_list, youtube_channels_list, youtube_playlists_list, youtube_playlist_items_list, youtube_quota_status."));
+        assert!(text.contains("Tools: youtube_search, youtube_videos_list, youtube_channels_list, youtube_playlists_list, youtube_playlist_items_list, youtube_channel_recent, youtube_quota_status."));
         assert!(!text.contains("youtube_transcript"));
         assert!(!text.contains("experimental"));
     }
@@ -75,9 +76,7 @@ mod tests {
     #[test]
     fn with_transcript_lists_tool_and_paragraph() {
         let text = build_instructions(&sample(), true);
-        assert!(
-            text.contains("youtube_playlist_items_list, youtube_quota_status, youtube_transcript.")
-        );
+        assert!(text.contains("youtube_channel_recent, youtube_quota_status, youtube_transcript."));
         assert!(text.contains("youtube_transcript is experimental."));
     }
 }
