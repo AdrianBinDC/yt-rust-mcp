@@ -1,6 +1,8 @@
 use crate::error::ToolError;
 use crate::store::Store;
-use crate::transcript::model::{cache_key, parse_format, validate_video_id, Cue, Format};
+use crate::transcript::model::{
+    cache_key, parse_format, validate_video_id, Cue, Format, TranscriptOutput,
+};
 use crate::transcript::parse::parse_timedtext;
 use crate::transcript::render::render;
 use crate::transcript::select::{select_track, timedtext_url};
@@ -106,18 +108,23 @@ fn response(
 ) -> Result<Value, ToolError> {
     let cues = read_cues(saved.get("cues"))?;
     let rendered = render(format, &cues);
-    let mut out = json!({
-        "video_id": video_id,
-        "language_code": saved["language_code"],
-        "kind": saved["kind"],
-        "format": format.as_str(),
-        "cached": cached,
-    });
-    match format {
-        Format::Text => out["text"] = Value::String(rendered),
-        Format::Srt | Format::Vtt => out["body"] = Value::String(rendered),
-    }
-    Ok(out)
+    let (text, body) = match format {
+        Format::Text => (Some(rendered), None),
+        Format::Srt | Format::Vtt => (None, Some(rendered)),
+    };
+    let out = TranscriptOutput {
+        video_id: video_id.to_string(),
+        language_code: saved["language_code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        kind: saved["kind"].as_str().map(str::to_string),
+        format: format.as_str().to_string(),
+        cached,
+        text,
+        body,
+    };
+    serde_json::to_value(out).map_err(|e| ToolError::Store(e.to_string()))
 }
 
 fn read_cues(value: Option<&Value>) -> Result<Vec<Cue>, ToolError> {

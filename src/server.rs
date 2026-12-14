@@ -1,12 +1,16 @@
 use crate::call::execute;
-use crate::channel_recent::{execute_channel_recent, prepare_channel_recent, ChannelRecentArgs};
+use crate::channel_recent::{
+    execute_channel_recent, prepare_channel_recent, ChannelRecentArgs, ChannelRecentResult,
+};
 use crate::config::Config;
 use crate::error::ToolError;
-use crate::store::{QuotaLimits, Store};
+use crate::store::{QuotaLimits, QuotaStatus, Store};
 use crate::transcript::execute::{execute as transcript_execute, ReqwestTranscript};
+use crate::transcript::model::TranscriptOutput;
 use crate::youtube::{prepare, Method, ReqwestYoutube};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
+use rmcp::handler::server::common::schema_for_output;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -14,6 +18,7 @@ use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 /// Turn tool args into the JSON `prepare` reads. Unset typed fields are omitted
@@ -58,6 +63,16 @@ impl YoutubeServer {
             instructions,
             tool_router,
         }
+    }
+
+    /// Patch tool descriptions on `tool_router.map` from runtime `prompts/tools/*.md` files.
+    pub fn with_tool_descriptions(mut self, descriptions: BTreeMap<String, String>) -> Self {
+        for (name, desc) in descriptions {
+            if let Some(route) = self.tool_router.map.get_mut(name.as_str()) {
+                route.attr.description = Some(desc.into());
+            }
+        }
+        self
     }
 
     /// Blocking: SQLite and reqwest::blocking. Call only from spawn_blocking.
@@ -120,9 +135,7 @@ impl YoutubeServer {
             .await
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
-            Ok(body) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                body.to_string(),
-            )])),
+            Ok(body) => Ok(CallToolResult::structured(body)),
             Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
                 err.to_string(),
             )])),
@@ -170,9 +183,7 @@ impl YoutubeServer {
             .await
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
-            Ok(body) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                body.to_string(),
-            )])),
+            Ok(body) => Ok(CallToolResult::structured(body)),
             Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
                 err.to_string(),
             )])),
@@ -223,9 +234,7 @@ impl YoutubeServer {
             .await
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
-            Ok(body) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                body.to_string(),
-            )])),
+            Ok(body) => Ok(CallToolResult::structured(body)),
             Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
                 err.to_string(),
             )])),
@@ -240,14 +249,35 @@ impl YoutubeServer {
             .await
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
-            Ok(body) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                body.to_string(),
-            )])),
+            Ok(body) => Ok(CallToolResult::structured(body)),
             Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
                 err.to_string(),
             )])),
         }
     }
+}
+
+/// Shared output envelope for the 5 YouTube Data API v3 passthrough tools.
+/// Additional top-level YouTube response fields (`etag`, `regionCode`, etc.) are preserved.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(extend("additionalProperties" = true))]
+struct DataApiListOutput {
+    /// YouTube Data API list response kind (e.g. `youtube#searchListResponse`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    /// Merged result items across fetched pages.
+    items: Vec<Value>,
+    /// True only if every fetched page hit the local SQLite cache.
+    cached: bool,
+    /// Token for fetching the next page when more results remain.
+    #[serde(rename = "nextPageToken", skip_serializing_if = "Option::is_none")]
+    next_page_token: Option<String>,
+    /// Advisory note emitted when `nextPageToken` is present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota_note: Option<String>,
+    /// Pagination summary (`totalResults`, `resultsPerPage`), when provided by YouTube.
+    #[serde(rename = "pageInfo", skip_serializing_if = "Option::is_none")]
+    page_info: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -257,36 +287,50 @@ struct SearchArgs {
     #[serde(flatten)]
     #[schemars(skip)]
     extra: Map<String, Value>,
-    /// Search words.
+    /// Search query string (required unless filtering by another selector).
     #[serde(skip_serializing_if = "Option::is_none")]
     q: Option<String>,
+    /// Comma-separated resource parts to include (default `snippet`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
+    /// Comma-separated resource types to search: `video`, `channel`, or `playlist`.
     #[serde(rename = "type")]
     #[serde(skip_serializing_if = "Option::is_none")]
     type_: Option<String>,
+    /// Result sort order: `relevance` (default), `date`, `rating`, `title`, `videoCount`, or `viewCount`.
     #[serde(skip_serializing_if = "Option::is_none")]
     order: Option<String>,
+    /// Restrict results to a single public channel id (`UC...`).
     #[serde(skip_serializing_if = "Option::is_none")]
     channel_id: Option<String>,
+    /// RFC 3339 timestamp lower bound (e.g. `2026-01-01T00:00:00Z`).
     #[serde(skip_serializing_if = "Option::is_none")]
     published_after: Option<String>,
+    /// RFC 3339 timestamp upper bound (e.g. `2026-12-31T23:59:59Z`).
     #[serde(skip_serializing_if = "Option::is_none")]
     published_before: Option<String>,
+    /// Filter by video length (requires `type=video`): `any`, `short`, `medium`, or `long`.
     #[serde(skip_serializing_if = "Option::is_none")]
     video_duration: Option<String>,
+    /// ISO 3166-1 alpha-2 country code (e.g. `US`).
     #[serde(skip_serializing_if = "Option::is_none")]
     region_code: Option<String>,
+    /// ISO 639-1 language code for relevance ranking (e.g. `en`).
     #[serde(skip_serializing_if = "Option::is_none")]
     relevance_language: Option<String>,
+    /// Content filtering level: `moderate` (default), `none`, or `strict`.
     #[serde(skip_serializing_if = "Option::is_none")]
     safe_search: Option<String>,
+    /// Page token from a previous response's `nextPageToken`.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_token: Option<String>,
+    /// Results per page (1-50, default 10).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
+    /// Maximum pages to fetch and merge in one call (1-5, default 1).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_pages: Option<u32>,
+    /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
 }
@@ -298,13 +342,16 @@ struct VideosArgs {
     #[serde(flatten)]
     #[schemars(skip)]
     extra: Map<String, Value>,
-    /// Comma-separated video ids.
+    /// Comma-separated public video ids (1-50 ids, required).
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// Comma-separated resource parts (default `snippet,contentDetails,statistics`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
+    /// BCP-47 language code for localized metadata (e.g. `en`).
     #[serde(skip_serializing_if = "Option::is_none")]
     hl: Option<String>,
+    /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
 }
@@ -316,22 +363,31 @@ struct ChannelsArgs {
     #[serde(flatten)]
     #[schemars(skip)]
     extra: Map<String, Value>,
+    /// Comma-separated public channel ids (`UC...`). Provide one of `id`, `for_handle`, or `for_username`.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// Public YouTube handle (e.g. `@aiDotEngineer`). Provide one of `id`, `for_handle`, or `for_username`.
     #[serde(skip_serializing_if = "Option::is_none")]
     for_handle: Option<String>,
+    /// Legacy YouTube username. Provide one of `id`, `for_handle`, or `for_username`.
     #[serde(skip_serializing_if = "Option::is_none")]
     for_username: Option<String>,
+    /// Comma-separated resource parts (default `snippet,contentDetails,statistics`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
+    /// BCP-47 language code for localized metadata (e.g. `en`).
     #[serde(skip_serializing_if = "Option::is_none")]
     hl: Option<String>,
+    /// Results per page (1-50, default 10).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
+    /// Maximum pages to fetch and merge in one call (1-5, default 1).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_pages: Option<u32>,
+    /// Page token from a previous response's `nextPageToken`.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_token: Option<String>,
+    /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
 }
@@ -343,20 +399,28 @@ struct PlaylistsArgs {
     #[serde(flatten)]
     #[schemars(skip)]
     extra: Map<String, Value>,
+    /// Comma-separated public playlist ids (`PL...`). Provide one of `id` or `channel_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// Public channel id (`UC...`) whose public playlists to list. Provide one of `id` or `channel_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     channel_id: Option<String>,
+    /// Comma-separated resource parts (default `snippet,contentDetails`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
+    /// BCP-47 language code for localized metadata (e.g. `en`).
     #[serde(skip_serializing_if = "Option::is_none")]
     hl: Option<String>,
+    /// Results per page (1-50, default 10).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
+    /// Maximum pages to fetch and merge in one call (1-5, default 1).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_pages: Option<u32>,
+    /// Page token from a previous response's `nextPageToken`.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_token: Option<String>,
+    /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
 }
@@ -368,18 +432,25 @@ struct PlaylistItemsArgs {
     #[serde(flatten)]
     #[schemars(skip)]
     extra: Map<String, Value>,
+    /// Public playlist id (`PL...` or `UU...`, required).
     #[serde(skip_serializing_if = "Option::is_none")]
     playlist_id: Option<String>,
+    /// Optional video id filter within the playlist.
     #[serde(skip_serializing_if = "Option::is_none")]
     video_id: Option<String>,
+    /// Comma-separated resource parts (default `snippet,contentDetails`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
+    /// Results per page (1-50, default 10).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
+    /// Maximum pages to fetch and merge in one call (1-5, default 1).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_pages: Option<u32>,
+    /// Page token from a previous response's `nextPageToken`.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_token: Option<String>,
+    /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
 }
@@ -390,14 +461,16 @@ struct TranscriptArgs {
     #[serde(flatten)]
     #[schemars(skip)]
     extra: Map<String, Value>,
-    /// Public video id (11 characters).
+    /// Public YouTube video id (11 characters, required).
     #[serde(skip_serializing_if = "Option::is_none")]
     video_id: Option<String>,
+    /// Preferred BCP-47 caption language code (e.g. `en`); defaults to `DEFAULT_TRANSCRIPT_LANGUAGE` or YouTube's track order.
     #[serde(skip_serializing_if = "Option::is_none")]
     lang: Option<String>,
-    /// text (default), srt, or vtt.
+    /// Output format: `text` (default), `srt`, or `vtt`.
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<String>,
+    /// When true, bypass the 30-day SQLite transcript cache and re-fetch (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
 }
@@ -444,6 +517,7 @@ impl YoutubeServer {
         name = "youtube_search",
         title = "YouTube Search",
         description = "Use to find public videos, channels, or playlists by words. Do not use when you already have an id. Quota: 1 search per live page.",
+        output_schema = schema_for_output::<DataApiListOutput>(),
         annotations(
             title = "YouTube Search",
             read_only_hint = true,
@@ -463,6 +537,7 @@ impl YoutubeServer {
         name = "youtube_videos_list",
         title = "YouTube Video Details",
         description = "Use for details about known video ids. Do not use for discovery or pass paging args. Quota: 1 non_search per live call.",
+        output_schema = schema_for_output::<DataApiListOutput>(),
         annotations(
             title = "YouTube Video Details",
             read_only_hint = true,
@@ -482,6 +557,7 @@ impl YoutubeServer {
         name = "youtube_channels_list",
         title = "YouTube Channel Details",
         description = "Use for channel metadata and uploads playlist ids via id, handle, or username. Do not use to search by topic. Quota: 1 non_search per live page.",
+        output_schema = schema_for_output::<DataApiListOutput>(),
         annotations(
             title = "YouTube Channel Details",
             read_only_hint = true,
@@ -501,6 +577,7 @@ impl YoutubeServer {
         name = "youtube_playlists_list",
         title = "YouTube Playlists",
         description = "Use for playlist metadata by playlist or channel id. Do not use to list a playlist's videos. Quota: 1 non_search per live page.",
+        output_schema = schema_for_output::<DataApiListOutput>(),
         annotations(
             title = "YouTube Playlists",
             read_only_hint = true,
@@ -520,6 +597,7 @@ impl YoutubeServer {
         name = "youtube_playlist_items_list",
         title = "YouTube Playlist Items",
         description = "Use to list videos inside a known playlist. Do not use for playlist metadata or discovery. Quota: 1 non_search per live page.",
+        output_schema = schema_for_output::<DataApiListOutput>(),
         annotations(
             title = "YouTube Playlist Items",
             read_only_hint = true,
@@ -539,6 +617,7 @@ impl YoutubeServer {
         name = "youtube_channel_recent",
         title = "YouTube Recent Channel Uploads",
         description = "Use to list recent uploads for a channel by channel_id or for_handle, with optional published_after cutoff and video details enrichment. Do not use for keyword search across YouTube or arbitrary playlists. Quota: 1-3 non_search calls uncached (0 on cache hit); never spends search.",
+        output_schema = schema_for_output::<ChannelRecentResult>(),
         annotations(
             title = "YouTube Recent Channel Uploads",
             read_only_hint = true,
@@ -561,6 +640,7 @@ impl YoutubeServer {
         name = "youtube_quota_status",
         title = "YouTube Quota & Cache Status",
         description = "Use to inspect today's PT quota day, remaining local daily budgets (search, non_search, transcript), and SQLite cache entry count before running calls. Do not use to query Google Cloud Monitoring or fetch YouTube data. Quota: 0 (read-only local SQLite check, zero network calls).",
+        output_schema = schema_for_output::<QuotaStatus>(),
         annotations(
             title = "YouTube Quota & Cache Status",
             read_only_hint = true,
@@ -583,6 +663,7 @@ impl YoutubeServer {
         name = "youtube_transcript",
         title = "YouTube Transcript (Experimental)",
         description = "Experimental: public Show transcript text or an SRT/VTT caption file. Unofficial and undocumented — not a Data API method; can break. Do not use for discovery or captions.download. Quota: 1 local transcript fetch; cached for 30 days by default (repeat costs 0; bypass_cache: true refreshes).",
+        output_schema = schema_for_output::<TranscriptOutput>(),
         annotations(
             title = "YouTube Transcript (Experimental)",
             read_only_hint = true,
@@ -761,6 +842,56 @@ mod tests {
             serde_json::from_value(serde_json::json!({"mine": true})).unwrap();
         let err = prepare_quota_status(&args).unwrap_err();
         assert!(matches!(err, ToolError::UnknownParam(name) if name == "mine"));
+    }
+
+    #[test]
+    fn all_tools_have_output_schema_and_documented_inputs() {
+        let mut router = YoutubeServer::data_api_router()
+            + YoutubeServer::status_router()
+            + YoutubeServer::transcript_router();
+        let prompts_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/prompts"));
+        let descriptions = crate::prompts::load_tool_descriptions(prompts_dir, true).unwrap();
+        for (name, desc) in descriptions {
+            if let Some(route) = router.map.get_mut(name.as_str()) {
+                route.attr.description = Some(desc.into());
+            }
+        }
+        let tools = router.list_all();
+        assert_eq!(tools.len(), 8);
+        for tool in tools {
+            assert!(
+                tool.output_schema.is_some(),
+                "tool {} missing output_schema",
+                tool.name
+            );
+            let desc = tool.description.as_deref().unwrap_or("");
+            assert!(desc.contains("When to use"), "{}", tool.name);
+            assert!(desc.contains("When not to use"), "{}", tool.name);
+            assert!(desc.contains("Quota"), "{}", tool.name);
+            if let Some(props) = tool
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+            {
+                for (prop_name, prop_schema) in props {
+                    let prop_desc = prop_schema
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    assert!(
+                        !prop_desc.trim().is_empty(),
+                        "tool {} property {} missing description",
+                        tool.name,
+                        prop_name
+                    );
+                }
+            }
+        }
+        let data_api_schema = schema_for_output::<DataApiListOutput>();
+        assert_eq!(
+            data_api_schema.get("additionalProperties"),
+            Some(&Value::Bool(true))
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::error::ToolError;
 use rusqlite::{params, Connection, OptionalExtension};
+use schemars::JsonSchema;
 use serde::Serialize;
 use std::path::Path;
 
@@ -12,38 +13,53 @@ pub struct QuotaLimits {
     pub max_entries: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct CounterStatus {
+    /// Units spent today (Pacific Time).
     pub spent: i64,
+    /// Configured daily budget for this counter.
     pub budget: i64,
+    /// Remaining units available today.
     pub remaining: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TranscriptCounterStatus {
+    /// Whether `youtube_transcript` is enabled.
     pub enabled: bool,
+    /// Live transcript fetches spent today (Pacific Time).
     pub spent: i64,
+    /// Configured daily transcript budget.
     pub budget: i64,
+    /// Remaining transcript fetches available today.
     pub remaining: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct CountersStatus {
+    /// Daily `youtube.search.list` counter (`100`/day default).
     pub search: CounterStatus,
+    /// Daily non-search Data API counter (`10000`/day default).
     pub non_search: CounterStatus,
+    /// Daily experimental transcript fetch counter.
     pub transcript: TranscriptCounterStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct CacheStatus {
+    /// Current number of cached responses in SQLite.
     pub entries: i64,
+    /// Configured maximum cache entries before LRU eviction.
     pub max_entries: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct QuotaStatus {
+    /// Current YouTube quota day in `America/Los_Angeles` (`YYYY-MM-DD`).
     pub quota_day: String,
+    /// Daily quota counters.
     pub counters: CountersStatus,
+    /// Local SQLite cache occupancy.
     pub cache: CacheStatus,
 }
 

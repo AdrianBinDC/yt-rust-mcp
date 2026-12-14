@@ -60,13 +60,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = youtube_api_key().map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
     let store = Store::open(&config.db_path, config.sqlite_page_cache_kib)?;
     let instructions = config.load_instructions()?;
+    let tool_descriptions = config.load_tool_descriptions()?;
     let http = build_http(api_key).await?;
     let transcript_http = if config.enable_transcript {
         Some(build_transcript_http().await?)
     } else {
         None
     };
-    let server = YoutubeServer::new(config, store, http, transcript_http, instructions);
+    let server = YoutubeServer::new(config, store, http, transcript_http, instructions)
+        .with_tool_descriptions(tool_descriptions);
 
     match mode {
         TransportMode::Http(opts) => run_http(&opts, server).await?,

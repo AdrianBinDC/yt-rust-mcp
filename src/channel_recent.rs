@@ -41,6 +41,69 @@ pub struct ChannelRecentArgs {
     pub bypass_cache: Option<bool>,
 }
 
+/// Resolved channel metadata returned by `youtube_channel_recent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ChannelRecentChannel {
+    /// Canonical YouTube channel id (`UC...`).
+    pub id: String,
+    /// Channel title, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Channel handle (`@...`), when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    /// Uploads playlist id (`UU...`) used to list recent videos.
+    pub uploads_playlist_id: String,
+}
+
+/// Single recent upload entry returned by `youtube_channel_recent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ChannelRecentItem {
+    /// Public 11-character YouTube video id.
+    pub video_id: String,
+    /// Video title, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// RFC 3339 publish timestamp, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    /// Canonical watch URL (`https://www.youtube.com/watch?v=...`).
+    pub url: String,
+    /// Video description, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Best available thumbnail URL, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    /// ISO-8601 duration (present only when `include_video_details` is true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<String>,
+    /// View count string (present only when `include_video_details` is true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_count: Option<String>,
+    /// Like count string (present only when `include_video_details` is true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub like_count: Option<String>,
+    /// Comment count string (present only when `include_video_details` is true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_count: Option<String>,
+}
+
+/// Structured output returned by `youtube_channel_recent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ChannelRecentResult {
+    /// Resolved channel metadata.
+    pub channel: ChannelRecentChannel,
+    /// Recent uploads ordered newest-first up to `max_results`.
+    pub items: Vec<ChannelRecentItem>,
+    /// True if more uploads exist beyond the returned slice.
+    pub has_more: bool,
+    /// True if pagination stopped early at the `published_after` cutoff.
+    pub stopped_at_published_after: bool,
+    /// True only if every underlying Data API call hit SQLite cache.
+    pub cached: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelSelector {
     Id(String),

@@ -1,4 +1,27 @@
 use crate::error::ToolError;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+/// Structured output returned by `youtube_transcript`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TranscriptOutput {
+    /// Public 11-character YouTube video id.
+    pub video_id: String,
+    /// BCP-47 language code of the selected caption track.
+    pub language_code: String,
+    /// Caption track kind (e.g. `asr` for auto-generated), or null.
+    pub kind: Option<String>,
+    /// Rendered output format (`text`, `srt`, or `vtt`).
+    pub format: String,
+    /// True if served from local SQLite cache.
+    pub cached: bool,
+    /// Plain transcript text (present when `format` is `text`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Subtitle file body (present when `format` is `srt` or `vtt`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cue {
