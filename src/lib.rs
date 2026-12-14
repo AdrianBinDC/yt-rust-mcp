@@ -1,6 +1,7 @@
 pub mod call;
 pub mod channel_recent;
 pub mod config;
+pub mod diagnostics;
 pub mod error;
 pub mod http;
 pub mod mcp_prompts;

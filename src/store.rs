@@ -63,6 +63,34 @@ pub struct QuotaStatus {
     pub cache: CacheStatus,
 }
 
+pub const LARGE_PAYLOAD_THRESHOLD_BYTES: usize = 32_768;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolMetricRaw {
+    pub tool: String,
+    pub calls: i64,
+    pub cache_hits: i64,
+    pub cache_misses: i64,
+    pub bypass_cache_calls: i64,
+    pub total_response_bytes: i64,
+    pub max_response_bytes: i64,
+    pub large_response_calls: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorMetricRaw {
+    pub tool: String,
+    pub error_kind: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredMetrics {
+    pub tools: Vec<ToolMetricRaw>,
+    pub errors: Vec<ErrorMetricRaw>,
+    pub cache_evictions: i64,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -87,6 +115,26 @@ impl Store {
                 name TEXT PRIMARY KEY,
                 spent INTEGER NOT NULL,
                 day TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tool_metrics (
+                tool TEXT PRIMARY KEY,
+                calls INTEGER NOT NULL DEFAULT 0,
+                cache_hits INTEGER NOT NULL DEFAULT 0,
+                cache_misses INTEGER NOT NULL DEFAULT 0,
+                bypass_cache_calls INTEGER NOT NULL DEFAULT 0,
+                total_response_bytes INTEGER NOT NULL DEFAULT 0,
+                max_response_bytes INTEGER NOT NULL DEFAULT 0,
+                large_response_calls INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS error_metrics (
+                tool TEXT NOT NULL,
+                error_kind TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tool, error_kind)
+            );
+            CREATE TABLE IF NOT EXISTS meta_counters (
+                name TEXT PRIMARY KEY,
+                value INTEGER NOT NULL DEFAULT 0
             );",
         )
         .map_err(|e| ToolError::Store(e.to_string()))?;
@@ -142,12 +190,20 @@ impl Store {
             .map_err(|e| ToolError::Store(e.to_string()))?;
         let count = self.cache_count()?;
         if count > max_entries {
+            let evicted = count - max_entries;
             self.conn
                 .execute(
                     "DELETE FROM cache WHERE cache_key IN (
                         SELECT cache_key FROM cache ORDER BY last_used ASC LIMIT ?1
                     )",
-                    params![count - max_entries],
+                    params![evicted],
+                )
+                .map_err(|e| ToolError::Store(e.to_string()))?;
+            self.conn
+                .execute(
+                    "INSERT INTO meta_counters (name, value) VALUES ('cache_evictions', ?1)
+                     ON CONFLICT(name) DO UPDATE SET value = value + ?1",
+                    params![evicted],
                 )
                 .map_err(|e| ToolError::Store(e.to_string()))?;
         }
@@ -244,6 +300,115 @@ impl Store {
 
     fn spent_today(&self, counter: &str, today: &str) -> Result<i64, ToolError> {
         spent_today_tx(&self.conn, counter, today)
+    }
+
+    /// Record O(1) aggregate call telemetry in SQLite for `youtube_diagnostics`.
+    pub fn record_tool_call(
+        &self,
+        tool: &str,
+        cached: Option<bool>,
+        bypass_cache: bool,
+        response_bytes: usize,
+    ) -> Result<(), ToolError> {
+        let hits: i64 = i64::from(cached == Some(true));
+        let misses: i64 = i64::from(cached == Some(false));
+        let bypass: i64 = i64::from(bypass_cache);
+        let bytes = i64::try_from(response_bytes).unwrap_or(i64::MAX);
+        let large: i64 = i64::from(response_bytes >= LARGE_PAYLOAD_THRESHOLD_BYTES);
+        self.conn
+            .execute(
+                "INSERT INTO tool_metrics (
+                    tool, calls, cache_hits, cache_misses, bypass_cache_calls,
+                    total_response_bytes, max_response_bytes, large_response_calls
+                 ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?5, ?6)
+                 ON CONFLICT(tool) DO UPDATE SET
+                    calls = calls + 1,
+                    cache_hits = cache_hits + excluded.cache_hits,
+                    cache_misses = cache_misses + excluded.cache_misses,
+                    bypass_cache_calls = bypass_cache_calls + excluded.bypass_cache_calls,
+                    total_response_bytes = total_response_bytes + excluded.total_response_bytes,
+                    max_response_bytes = MAX(max_response_bytes, excluded.max_response_bytes),
+                    large_response_calls = large_response_calls + excluded.large_response_calls",
+                params![tool, hits, misses, bypass, bytes, large],
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Record O(1) aggregate tool error/refusal counts in SQLite for `youtube_diagnostics`.
+    pub fn record_tool_error(&self, tool: &str, error_kind: &str) -> Result<(), ToolError> {
+        self.conn
+            .execute(
+                "INSERT INTO error_metrics (tool, error_kind, count) VALUES (?1, ?2, 1)
+                 ON CONFLICT(tool, error_kind) DO UPDATE SET count = count + 1",
+                params![tool, error_kind],
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Read all aggregate operational metrics from SQLite (zero network calls).
+    pub fn read_metrics(&self) -> Result<StoredMetrics, ToolError> {
+        let mut tool_stmt = self
+            .conn
+            .prepare(
+                "SELECT tool, calls, cache_hits, cache_misses, bypass_cache_calls,
+                        total_response_bytes, max_response_bytes, large_response_calls
+                 FROM tool_metrics ORDER BY tool ASC",
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        let tools = tool_stmt
+            .query_map([], |row| {
+                Ok(ToolMetricRaw {
+                    tool: row.get(0)?,
+                    calls: row.get(1)?,
+                    cache_hits: row.get(2)?,
+                    cache_misses: row.get(3)?,
+                    bypass_cache_calls: row.get(4)?,
+                    total_response_bytes: row.get(5)?,
+                    max_response_bytes: row.get(6)?,
+                    large_response_calls: row.get(7)?,
+                })
+            })
+            .map_err(|e| ToolError::Store(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+
+        let mut err_stmt = self
+            .conn
+            .prepare(
+                "SELECT tool, error_kind, count
+                 FROM error_metrics ORDER BY count DESC, tool ASC, error_kind ASC",
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        let errors = err_stmt
+            .query_map([], |row| {
+                Ok(ErrorMetricRaw {
+                    tool: row.get(0)?,
+                    error_kind: row.get(1)?,
+                    count: row.get(2)?,
+                })
+            })
+            .map_err(|e| ToolError::Store(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+
+        let cache_evictions: i64 = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta_counters WHERE name = 'cache_evictions'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| ToolError::Store(e.to_string()))?
+            .unwrap_or(0);
+
+        Ok(StoredMetrics {
+            tools,
+            errors,
+            cache_evictions,
+        })
     }
 }
 

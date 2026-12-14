@@ -199,7 +199,7 @@ fn http_health_and_initialize() {
         assert_eq!(tools_list_json["result"]["cacheScope"], "public");
         assert_eq!(
             tools_list_json["result"]["tools"].as_array().unwrap().len(),
-            7
+            8
         );
 
         // Stateless 2026-07-28 tools/call (youtube_quota_status) with Mcp-Method + Mcp-Name.

@@ -6,11 +6,13 @@ use rmcp::model::{CacheScope, ReadResourceResult, Resource, ResourceContents};
 use serde_json::{json, Value};
 
 use crate::config::Config;
+use crate::diagnostics::{build_diagnostics_report, DiagnosticsReport};
 use crate::error::ToolError;
 use crate::store::{QuotaLimits, Store};
 
 pub const QUOTA_STATUS_URI: &str = "youtube://quota/status";
 pub const SERVER_CONFIG_URI: &str = "youtube://server/config";
+pub const DIAGNOSTICS_URI: &str = "youtube://diagnostics";
 pub const STATIC_RESOURCE_TTL_MS: u64 = 300_000;
 
 /// List local zero-quota `youtube://` resources.
@@ -27,7 +29,13 @@ pub fn local_resources() -> Vec<Resource> {
         )
         .with_mime_type("application/json");
 
-    vec![quota, cfg]
+    let diag = Resource::new(DIAGNOSTICS_URI, "YouTube Diagnostics & Optimization Advisor")
+        .with_description(
+            "Live local SQLite tool/cache/error metrics and actionable optimization recommendations (0 quota, 0 network).",
+        )
+        .with_mime_type("application/json");
+
+    vec![quota, cfg, diag]
 }
 
 /// Build a sanitized JSON snapshot of `Config` — never expose `YOUTUBE_API_KEY` or host paths.
@@ -75,6 +83,46 @@ pub fn read_quota_status_resource(
         serde_json::to_string_pretty(&status).map_err(|e| ToolError::Store(e.to_string()))?;
     Ok(ReadResourceResult::new(vec![
         ResourceContents::text(text, QUOTA_STATUS_URI).with_mime_type("application/json")
+    ])
+    .with_ttl_ms(0)
+    .with_cache_scope(CacheScope::Private))
+}
+
+/// Build live `DiagnosticsReport` from local SQLite without debiting any counter.
+pub fn build_diagnostics_snapshot(
+    store: &Store,
+    config: &Config,
+) -> Result<DiagnosticsReport, ToolError> {
+    let tz = TimeZone::get("America/Los_Angeles").map_err(|e| ToolError::Store(e.to_string()))?;
+    let today = ZonedDateTime::new(Timestamp::now(), tz).date().to_string();
+    let quota = store.quota_status(
+        &today,
+        QuotaLimits {
+            search_budget: config.search_budget,
+            non_search_budget: config.non_search_budget,
+            transcript_budget: config.transcript_budget,
+            transcript_enabled: config.enable_transcript,
+            max_entries: config.max_entries,
+        },
+    )?;
+    let metrics = store.read_metrics()?;
+    Ok(build_diagnostics_report(
+        quota,
+        metrics,
+        config.transcript_max_inline_chars,
+    ))
+}
+
+/// Read live `youtube://diagnostics` JSON from SQLite without debiting any counter.
+pub fn read_diagnostics_resource(
+    store: &Store,
+    config: &Config,
+) -> Result<ReadResourceResult, ToolError> {
+    let report = build_diagnostics_snapshot(store, config)?;
+    let text =
+        serde_json::to_string_pretty(&report).map_err(|e| ToolError::Store(e.to_string()))?;
+    Ok(ReadResourceResult::new(vec![
+        ResourceContents::text(text, DIAGNOSTICS_URI).with_mime_type("application/json")
     ])
     .with_ttl_ms(0)
     .with_cache_scope(CacheScope::Private))
