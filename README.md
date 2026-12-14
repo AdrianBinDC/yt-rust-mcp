@@ -9,7 +9,7 @@ Unofficial, not affiliated with Google or YouTube.
 
 ## 🎯 What it is
 
-**v0.3.0.** A small Rust server that plugs into AI coding assistants (via [MCP](https://modelcontextprotocol.io/)) so they can look up public YouTube data: search, video details, channels, playlists, recent channel uploads, and daily quota status. Read-only. API key only.
+**v0.4.0.** A small Rust server that plugs into AI coding assistants (via [MCP](https://modelcontextprotocol.io/)) so they can look up public YouTube data: search, video details, channels, playlists, recent channel uploads, daily quota status, and local cache/telemetry diagnostics. Read-only. API key only.
 
 ## 💬 What you can ask
 
@@ -18,13 +18,13 @@ Unofficial, not affiliated with Google or YouTube.
 - List everything on this playlist, in order.
 - Find recent videos about X and pull titles, lengths, and view counts.
 
-Optional experimental transcript fetch is available (off by default).
+Optional experimental transcript fetch is available (off by default), with cue/cursor slicing and size metadata for large videos.
 
 ## ⚙️ How it behaves
 
-- Speaks MCP `2026-07-28` (plus legacy `<= 2025-11-25`) over stdio or Streamable HTTP (`/mcp` + `/health`).
-- Exposes read-only tools (with `ToolAnnotations`, `outputSchema`, and `structuredContent`), zero-quota local resources, SEP-2640 Skills (`skills/`), user-invocable Prompts, and static Completions.
-- Cache-first SQLite store; local daily quota counters before live API calls.
+- Speaks MCP `2026-07-28` (plus legacy `<= 2025-11-25`) over stdio or hardened Streamable HTTP (`/mcp` + `/health`, Host/Origin checks, SEP-2243 headers).
+- Exposes read-only tools (with `ToolAnnotations`, `outputSchema`, `structuredContent`, and JSON Schema enums), zero-quota local resources (`youtube://quota/status`, `youtube://diagnostics`, `youtube://server/config`), SEP-2640 Skills (`skills/`), user-invocable Prompts, and static Completions.
+- Cache-first SQLite store with local daily quota counters, token-efficient payloads, and layered partial user config overrides (`config/local.toml` / env).
 - Tests use fixtures only — `cargo test` never hits YouTube.
 - Refuses writes and anything that needs OAuth or private data.
 
@@ -35,7 +35,7 @@ Follow [`docs/SETUP.md`](./docs/SETUP.md) (clone → API key → Cursor or anoth
 ## 📚 Docs
 
 - [`docs/MCP_CONFORMANCE.md`](./docs/MCP_CONFORMANCE.md) — MCP `2026-07-28` conformance matrix & non-goals
-- [`docs/SCOPE.md`](./docs/SCOPE.md) — what v0.3.0 includes and what it refuses
+- [`docs/SCOPE.md`](./docs/SCOPE.md) — what v0.4.0 includes and what it refuses
 - [`docs/TESTING.md`](./docs/TESTING.md) — unit tests and fixtures-only policy
 - [`docs/QUOTA.md`](./docs/QUOTA.md) — local counters for Data API and transcript
 - [`docs/v1-methods.catalog.json`](./docs/v1-methods.catalog.json) — in-scope methods

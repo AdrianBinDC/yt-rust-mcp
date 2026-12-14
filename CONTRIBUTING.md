@@ -52,3 +52,7 @@ Also validate any edited config, fixture, or doc files:
 - Keep PRs focused on a single issue or enhancement and reference the issue (e.g., `Closes #123`).
 - Update [`docs/SCOPE.md`](./docs/SCOPE.md), [`docs/QUOTA.md`](./docs/QUOTA.md), [`docs/TESTING.md`](./docs/TESTING.md), and `prompts/` whenever adding or changing a tool or default config value.
 - Summarize what changed and list the exact checks/tests you ran in the PR description.
+
+## Releases
+
+To cut a release, bump `version` in `Cargo.toml` (and update `Cargo.lock`, `README.md`, and `docs/README.md`), then open and merge a PR to `main`. Merging to `main` triggers `.github/workflows/release.yml`, which runs `cargo fmt`, `cargo clippy`, and `cargo test --all-targets --locked` before creating the `vX.Y.Z` tag and GitHub Release automatically.
