@@ -589,6 +589,8 @@ mod tests {
 
     #[test]
     fn negative_budget_is_rejected() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("YOUTUBE_TRANSCRIPT_BUDGET");
         let default_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml"));
         let (dir, override_path) = write_temp_config("neg-budget", "transcript_budget = -1\n");
         let err = Config::load_with_override(default_path, Some(&override_path)).unwrap_err();
