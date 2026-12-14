@@ -364,6 +364,9 @@ struct SearchArgs {
     /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
+    /// When true, strip verbose fields (etag, snippet.localized, multiple thumbnail sizes, tags, description) on read while sharing the same cache row (default false).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compact: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -385,6 +388,9 @@ struct VideosArgs {
     /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
+    /// When true, strip verbose fields (etag, snippet.localized, multiple thumbnail sizes, tags, description) on read while sharing the same cache row (default false).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compact: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -421,6 +427,9 @@ struct ChannelsArgs {
     /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
+    /// When true, strip verbose fields (etag, snippet.localized, multiple thumbnail sizes, tags, description) on read while sharing the same cache row (default false).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compact: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -454,6 +463,9 @@ struct PlaylistsArgs {
     /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
+    /// When true, strip verbose fields (etag, snippet.localized, multiple thumbnail sizes, tags, description) on read while sharing the same cache row (default false).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compact: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -484,6 +496,9 @@ struct PlaylistItemsArgs {
     /// When true, skip SQLite cache reads and refresh cached entries (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
+    /// When true, strip verbose fields (etag, snippet.localized, multiple thumbnail sizes, tags, description) on read while sharing the same cache row (default false).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compact: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1252,6 +1267,7 @@ mod tests {
             "max_results",
             "published_after",
             "include_video_details",
+            "include_description",
             "bypass_cache",
         ] {
             assert!(

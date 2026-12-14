@@ -124,7 +124,50 @@ pub fn execute(
         object.remove("nextPageToken");
         object.remove("quota_note");
     }
+    if request.compact {
+        compact_response(&mut out);
+    }
     Ok(out)
+}
+
+/// Strip verbose YouTube fields (`etag`, `snippet.localized`, `snippet.description`,
+/// `snippet.tags`, and extra `snippet.thumbnails`) on read so the full SQLite cache row
+/// can be shared between raw and compact calls.
+fn compact_response(out: &mut Value) {
+    let Some(root) = out.as_object_mut() else {
+        return;
+    };
+    root.remove("etag");
+    let Some(items) = root.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in items {
+        let Some(item_obj) = item.as_object_mut() else {
+            continue;
+        };
+        item_obj.remove("etag");
+        let Some(snippet) = item_obj.get_mut("snippet").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        snippet.remove("localized");
+        snippet.remove("description");
+        snippet.remove("tags");
+        if let Some(Value::Object(thumbs)) = snippet.remove("thumbnails") {
+            let best_url = ["high", "medium", "default", "standard", "maxres"]
+                .into_iter()
+                .find_map(|size| {
+                    thumbs
+                        .get(size)
+                        .and_then(|v| v.get("url"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+            if let Some(url) = best_url {
+                snippet.insert("thumbnail_url".to_string(), json!(url));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -307,6 +350,123 @@ mod tests {
         let again = store.quota_status("2026-11-01", limits).unwrap();
         assert_eq!(again, after);
         assert_eq!(http.hits.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    struct VerboseVideosFake {
+        hits: Mutex<usize>,
+    }
+
+    impl YoutubeHttp for VerboseVideosFake {
+        fn get(
+            &self,
+            _method: Method,
+            _query: &BTreeMap<String, String>,
+        ) -> Result<Value, ToolError> {
+            *self.hits.lock().unwrap() += 1;
+            Ok(json!({
+                "kind": "youtube#videoListResponse",
+                "etag": "top-etag",
+                "items": [{
+                    "id": "vid1",
+                    "etag": "item-etag",
+                    "snippet": {
+                        "title": "Compact Test Video",
+                        "description": "Long verbose description",
+                        "localized": {
+                            "title": "Compact Test Video",
+                            "description": "Long verbose description"
+                        },
+                        "tags": ["rust", "mcp"],
+                        "thumbnails": {
+                            "default": { "url": "https://i.ytimg.com/vi/vid1/default.jpg" },
+                            "medium": { "url": "https://i.ytimg.com/vi/vid1/mqdefault.jpg" },
+                            "high": { "url": "https://i.ytimg.com/vi/vid1/hqdefault.jpg" },
+                            "standard": { "url": "https://i.ytimg.com/vi/vid1/sddefault.jpg" },
+                            "maxres": { "url": "https://i.ytimg.com/vi/vid1/maxresdefault.jpg" }
+                        }
+                    },
+                    "contentDetails": { "duration": "PT10M" },
+                    "statistics": { "viewCount": "42" }
+                }]
+            }))
+        }
+    }
+
+    #[test]
+    fn compact_strips_verbose_fields_and_shares_cache_with_raw() {
+        let path = std::env::temp_dir().join(format!(
+            "yt-call-compact-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let store = Store::open(&path, 2048).unwrap();
+        let http = VerboseVideosFake {
+            hits: Mutex::new(0),
+        };
+
+        let raw_req = prepare(Method::Videos, &json!({"id": "vid1", "compact": false}), 5).unwrap();
+        let raw = execute(
+            &store,
+            &http,
+            raw_req,
+            &ttl(),
+            100,
+            10_000,
+            1_000,
+            "2026-11-01",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(raw["cached"], false);
+        assert_eq!(raw["etag"], "top-etag");
+        assert_eq!(
+            raw["items"][0]["snippet"]["description"],
+            "Long verbose description"
+        );
+        assert!(raw["items"][0]["snippet"].get("localized").is_some());
+        assert!(raw["items"][0]["snippet"].get("thumbnails").is_some());
+
+        let compact_req =
+            prepare(Method::Videos, &json!({"id": "vid1", "compact": true}), 5).unwrap();
+        let compact = execute(
+            &store,
+            &http,
+            compact_req,
+            &ttl(),
+            100,
+            10_000,
+            1_001,
+            "2026-11-01",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(compact["cached"], true);
+        assert_eq!(*http.hits.lock().unwrap(), 1);
+        assert_eq!(
+            store.remaining("non_search", 10_000, "2026-11-01").unwrap(),
+            9_999
+        );
+
+        assert!(compact.get("etag").is_none());
+        let item = &compact["items"][0];
+        assert!(item.get("etag").is_none());
+        assert_eq!(item["id"], "vid1");
+        assert_eq!(item["contentDetails"]["duration"], "PT10M");
+        assert_eq!(item["statistics"]["viewCount"], "42");
+        let snippet = &item["snippet"];
+        assert_eq!(snippet["title"], "Compact Test Video");
+        assert!(snippet.get("description").is_none());
+        assert!(snippet.get("localized").is_none());
+        assert!(snippet.get("tags").is_none());
+        assert!(snippet.get("thumbnails").is_none());
+        assert_eq!(
+            snippet["thumbnail_url"],
+            "https://i.ytimg.com/vi/vid1/hqdefault.jpg"
+        );
         let _ = std::fs::remove_file(&path);
     }
 }

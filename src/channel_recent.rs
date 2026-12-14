@@ -36,6 +36,9 @@ pub struct ChannelRecentArgs {
     /// When true, batch one videos.list call to include duration and view/like/comment counts (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_video_details: Option<bool>,
+    /// When true, include full video descriptions on each item (default false to keep responses compact).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_description: Option<bool>,
     /// When true, bypass SQLite cache reads and refresh cached entries on success (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bypass_cache: Option<bool>,
@@ -69,7 +72,7 @@ pub struct ChannelRecentItem {
     pub published_at: Option<String>,
     /// Canonical watch URL (`https://www.youtube.com/watch?v=...`).
     pub url: String,
-    /// Video description, when present.
+    /// Video description (present only when `include_description` is true).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Best available thumbnail URL, when present.
@@ -124,6 +127,7 @@ pub struct ChannelRecentRequest {
     pub max_results: u32,
     pub published_after: Option<Timestamp>,
     pub include_video_details: bool,
+    pub include_description: bool,
     pub bypass_cache: bool,
 }
 
@@ -198,6 +202,7 @@ pub fn prepare_channel_recent(args: &ChannelRecentArgs) -> Result<ChannelRecentR
         max_results,
         published_after,
         include_video_details: args.include_video_details.unwrap_or(false),
+        include_description: args.include_description.unwrap_or(false),
         bypass_cache: args.bypass_cache.unwrap_or(false),
     })
 }
@@ -458,12 +463,14 @@ pub fn execute_channel_recent(
                     obj["video_id"].as_str().unwrap_or_default()
                 )),
             );
-            let description = detail
-                .and_then(|d| d.pointer("/snippet/description").and_then(Value::as_str))
-                .map(str::to_string)
-                .or(video.description);
-            if let Some(description) = description {
-                obj.insert("description".to_string(), json!(description));
+            if request.include_description {
+                let description = detail
+                    .and_then(|d| d.pointer("/snippet/description").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .or(video.description);
+                if let Some(description) = description {
+                    obj.insert("description".to_string(), json!(description));
+                }
             }
             if let Some(thumb) = video.thumbnail_url {
                 obj.insert("thumbnail_url".to_string(), json!(thumb));
@@ -760,10 +767,7 @@ mod tests {
         assert_eq!(items[0]["view_count"], "12345");
         assert_eq!(items[0]["like_count"], "678");
         assert_eq!(items[0]["comment_count"], "90");
-        assert_eq!(
-            items[0]["description"],
-            "First recent talk full description"
-        );
+        assert!(items[0].get("description").is_none());
         assert_eq!(items[1]["video_id"], "vid2");
         assert_eq!(items[1]["duration"], "PT42M10S");
         assert_eq!(items[2]["video_id"], "vid3");
@@ -792,6 +796,62 @@ mod tests {
             9_997
         );
         assert_eq!(store.remaining("search", 100, "2026-03-16").unwrap(), 100);
+    }
+
+    #[test]
+    fn include_description_opts_in_and_shares_cache_with_default() {
+        let store = temp_store();
+        let http = FakeYoutube::ok();
+
+        let default_req = prepare_channel_recent(&parse_args(json!({
+            "channel_id": "UC_example_1",
+            "max_results": 3,
+            "include_video_details": true
+        })))
+        .unwrap();
+        let first = execute_channel_recent(
+            &store,
+            &http,
+            &default_req,
+            &ttl(),
+            100,
+            10_000,
+            5,
+            1_000,
+            "2026-03-16",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(first["cached"], false);
+        assert!(first["items"][0].get("description").is_none());
+        assert_eq!(http.hit_methods().len(), 3);
+
+        let desc_req = prepare_channel_recent(&parse_args(json!({
+            "channel_id": "UC_example_1",
+            "max_results": 3,
+            "include_video_details": true,
+            "include_description": true
+        })))
+        .unwrap();
+        let second = execute_channel_recent(
+            &store,
+            &http,
+            &desc_req,
+            &ttl(),
+            100,
+            10_000,
+            5,
+            1_001,
+            "2026-03-16",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(second["cached"], true);
+        assert_eq!(http.hit_methods().len(), 3);
+        assert_eq!(
+            second["items"][0]["description"],
+            "First recent talk full description"
+        );
     }
 
     #[test]
