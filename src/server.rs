@@ -11,7 +11,7 @@ use crate::resources::{
 use crate::store::{QuotaLimits, QuotaStatus, Store};
 use crate::transcript::execute::{execute as transcript_execute, ReqwestTranscript};
 use crate::transcript::model::TranscriptOutput;
-use crate::youtube::{prepare, Method, ReqwestYoutube};
+use crate::youtube::{check_auth_only, prepare, Method, ReqwestYoutube};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use rmcp::handler::server::common::schema_for_output;
@@ -40,6 +40,12 @@ use std::sync::{Arc, Mutex};
 /// (not null) because `prepare` treats any present key as set.
 fn to_args(args: &impl Serialize) -> Result<Value, rmcp::ErrorData> {
     serde_json::to_value(args).map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))
+}
+
+fn tool_error_result(tool: &'static str, err: ToolError) -> CallToolResult {
+    let message = err.to_string();
+    tracing::debug!(tool, kind = err.kind(), error = %message, "tool error");
+    CallToolResult::error(vec![ContentBlock::text(message)])
 }
 
 /// Convert a UTC timestamp to YouTube's Pacific Time quota day (`YYYY-MM-DD`).
@@ -169,9 +175,7 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                err.to_string(),
-            )])),
+            Err(err) => Ok(tool_error_result("youtube_channel_recent", err)),
         }
     }
 
@@ -217,9 +221,7 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                err.to_string(),
-            )])),
+            Err(err) => Ok(tool_error_result("youtube_transcript", err)),
         }
     }
 
@@ -268,9 +270,7 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                err.to_string(),
-            )])),
+            Err(err) => Ok(tool_error_result("youtube_quota_status", err)),
         }
     }
 
@@ -283,9 +283,7 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                err.to_string(),
-            )])),
+            Err(err) => Ok(tool_error_result(method.tool_name(), err)),
         }
     }
 }
@@ -517,6 +515,7 @@ struct QuotaStatusArgs {
 }
 
 fn prepare_quota_status(args: &QuotaStatusArgs) -> Result<(), ToolError> {
+    check_auth_only(&args.extra)?;
     if let Some(name) = args.extra.keys().next() {
         return Err(ToolError::UnknownParam(name.clone()));
     }
@@ -528,6 +527,7 @@ fn prepare_quota_status(args: &QuotaStatusArgs) -> Result<(), ToolError> {
 fn prepare_transcript(
     args: &TranscriptArgs,
 ) -> Result<(String, Option<String>, Option<String>, bool), ToolError> {
+    check_auth_only(&args.extra)?;
     if let Some(name) = args.extra.keys().next() {
         return Err(ToolError::UnknownParam(name.clone()));
     }
@@ -1002,14 +1002,30 @@ mod tests {
     }
 
     #[test]
-    fn transcript_tool_refuses_an_unknown_argument() {
+    fn transcript_tool_refuses_auth_only_and_unknown_arguments() {
+        for (key, val) in [
+            ("mine", serde_json::json!(true)),
+            ("mine", Value::Null),
+            ("forMine", serde_json::json!(true)),
+        ] {
+            let args: TranscriptArgs = serde_json::from_value(serde_json::json!({
+                "video_id": "abcdefghijk",
+                key: val
+            }))
+            .unwrap();
+            let err = prepare_transcript(&args).unwrap_err();
+            assert!(
+                matches!(err, ToolError::AuthOnlyParam(ref name) if name == key),
+                "expected AuthOnlyParam({key}), got {err:?}"
+            );
+        }
         let args: TranscriptArgs = serde_json::from_value(serde_json::json!({
             "video_id": "abcdefghijk",
-            "mine": true
+            "bogus": 1
         }))
         .unwrap();
         let err = prepare_transcript(&args).unwrap_err();
-        assert!(matches!(err, ToolError::UnknownParam(name) if name == "mine"));
+        assert!(matches!(err, ToolError::UnknownParam(name) if name == "bogus"));
     }
 
     #[test]
@@ -1036,11 +1052,38 @@ mod tests {
     }
 
     #[test]
-    fn quota_status_refuses_an_unknown_argument() {
+    fn quota_status_refuses_auth_only_and_unknown_arguments() {
+        for (key, val) in [
+            ("mine", serde_json::json!(true)),
+            ("mine", Value::Null),
+            ("forMine", serde_json::json!(true)),
+        ] {
+            let args: QuotaStatusArgs =
+                serde_json::from_value(serde_json::json!({key: val})).unwrap();
+            let err = prepare_quota_status(&args).unwrap_err();
+            assert!(
+                matches!(err, ToolError::AuthOnlyParam(ref name) if name == key),
+                "expected AuthOnlyParam({key}), got {err:?}"
+            );
+        }
         let args: QuotaStatusArgs =
-            serde_json::from_value(serde_json::json!({"mine": true})).unwrap();
+            serde_json::from_value(serde_json::json!({"bogus": 1})).unwrap();
         let err = prepare_quota_status(&args).unwrap_err();
-        assert!(matches!(err, ToolError::UnknownParam(name) if name == "mine"));
+        assert!(matches!(err, ToolError::UnknownParam(name) if name == "bogus"));
+    }
+
+    #[test]
+    fn tool_error_result_sets_is_error_and_message() {
+        let res = tool_error_result(
+            "youtube_quota_status",
+            ToolError::AuthOnlyParam("mine".into()),
+        );
+        assert_eq!(res.is_error, Some(true));
+        assert_eq!(res.content.len(), 1);
+        let text = res.content[0]
+            .as_text()
+            .expect("expected text content block");
+        assert_eq!(text.text, "refused auth-only parameter: mine");
     }
 
     #[test]
