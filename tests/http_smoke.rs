@@ -48,7 +48,12 @@ fn wait_health(port: u16, timeout: Duration) {
             if stream.write_all(req.as_bytes()).is_ok() {
                 let mut buf = String::new();
                 let _ = stream.read_to_string(&mut buf);
-                if buf.contains("200") && buf.contains(r#"{"ok":true}"#) {
+                if buf.contains("200")
+                    && buf
+                        .to_ascii_lowercase()
+                        .contains("content-type: application/json")
+                    && buf.contains(r#"{"ok":true}"#)
+                {
                     return;
                 }
             }
@@ -143,10 +148,38 @@ fn http_health_and_initialize() {
             ],
             discover,
         );
+        let (discover_head, _) = discover_resp
+            .split_once("\r\n\r\n")
+            .expect("missing HTTP header separator");
+        let discover_head_lower = discover_head.to_ascii_lowercase();
+        assert!(
+            discover_head_lower.contains("content-type: application/json"),
+            "expected direct application/json response, got:\n{discover_head}"
+        );
+        assert!(
+            !discover_head_lower.contains("mcp-session-id:"),
+            "2026-07-28 stateless discover must not set Mcp-Session-Id:\n{discover_head}"
+        );
         let discover_json = parse_http_jsonrpc(&discover_resp);
         assert_expected_server_info(
             &discover_json["result"]["_meta"]["io.modelcontextprotocol/serverInfo"],
             "2026-07-28 server/discover",
+        );
+
+        // Disallowed browser Origin must be rejected with 403.
+        let evil_origin_resp = http_post_json(
+            port,
+            "/mcp",
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "server/discover"),
+                ("Origin", "https://evil.example"),
+            ],
+            discover,
+        );
+        assert!(
+            evil_origin_resp.starts_with("HTTP/1.1 403"),
+            "expected 403 for disallowed Origin, got:\n{evil_origin_resp}"
         );
     });
 
