@@ -442,7 +442,15 @@ fn prepare_transcript(
 impl YoutubeServer {
     #[tool(
         name = "youtube_search",
-        description = "Use to find public videos, channels, or playlists by words. Do not use when you already have an id. Quota: 1 search per live page."
+        title = "YouTube Search",
+        description = "Use to find public videos, channels, or playlists by words. Do not use when you already have an id. Quota: 1 search per live page.",
+        annotations(
+            title = "YouTube Search",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn youtube_search(
         &self,
@@ -453,7 +461,15 @@ impl YoutubeServer {
 
     #[tool(
         name = "youtube_videos_list",
-        description = "Use for details about known video ids. Do not use for discovery or pass paging args. Quota: 1 non_search per live call."
+        title = "YouTube Video Details",
+        description = "Use for details about known video ids. Do not use for discovery or pass paging args. Quota: 1 non_search per live call.",
+        annotations(
+            title = "YouTube Video Details",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn youtube_videos_list(
         &self,
@@ -464,7 +480,15 @@ impl YoutubeServer {
 
     #[tool(
         name = "youtube_channels_list",
-        description = "Use for channel metadata and uploads playlist ids via id, handle, or username. Do not use to search by topic. Quota: 1 non_search per live page."
+        title = "YouTube Channel Details",
+        description = "Use for channel metadata and uploads playlist ids via id, handle, or username. Do not use to search by topic. Quota: 1 non_search per live page.",
+        annotations(
+            title = "YouTube Channel Details",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn youtube_channels_list(
         &self,
@@ -475,7 +499,15 @@ impl YoutubeServer {
 
     #[tool(
         name = "youtube_playlists_list",
-        description = "Use for playlist metadata by playlist or channel id. Do not use to list a playlist's videos. Quota: 1 non_search per live page."
+        title = "YouTube Playlists",
+        description = "Use for playlist metadata by playlist or channel id. Do not use to list a playlist's videos. Quota: 1 non_search per live page.",
+        annotations(
+            title = "YouTube Playlists",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn youtube_playlists_list(
         &self,
@@ -486,7 +518,15 @@ impl YoutubeServer {
 
     #[tool(
         name = "youtube_playlist_items_list",
-        description = "Use to list videos inside a known playlist. Do not use for playlist metadata or discovery. Quota: 1 non_search per live page."
+        title = "YouTube Playlist Items",
+        description = "Use to list videos inside a known playlist. Do not use for playlist metadata or discovery. Quota: 1 non_search per live page.",
+        annotations(
+            title = "YouTube Playlist Items",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn youtube_playlist_items_list(
         &self,
@@ -497,7 +537,15 @@ impl YoutubeServer {
 
     #[tool(
         name = "youtube_channel_recent",
-        description = "Use to list recent uploads for a channel by channel_id or for_handle, with optional published_after cutoff and video details enrichment. Do not use for keyword search across YouTube or arbitrary playlists. Quota: 1-3 non_search calls uncached (0 on cache hit); never spends search."
+        title = "YouTube Recent Channel Uploads",
+        description = "Use to list recent uploads for a channel by channel_id or for_handle, with optional published_after cutoff and video details enrichment. Do not use for keyword search across YouTube or arbitrary playlists. Quota: 1-3 non_search calls uncached (0 on cache hit); never spends search.",
+        annotations(
+            title = "YouTube Recent Channel Uploads",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn youtube_channel_recent(
         &self,
@@ -511,7 +559,15 @@ impl YoutubeServer {
 impl YoutubeServer {
     #[tool(
         name = "youtube_quota_status",
-        description = "Use to inspect today's PT quota day, remaining local daily budgets (search, non_search, transcript), and SQLite cache entry count before running calls. Do not use to query Google Cloud Monitoring or fetch YouTube data. Quota: 0 (read-only local SQLite check, zero network calls)."
+        title = "YouTube Quota & Cache Status",
+        description = "Use to inspect today's PT quota day, remaining local daily budgets (search, non_search, transcript), and SQLite cache entry count before running calls. Do not use to query Google Cloud Monitoring or fetch YouTube data. Quota: 0 (read-only local SQLite check, zero network calls).",
+        annotations(
+            title = "YouTube Quota & Cache Status",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn youtube_quota_status(
         &self,
@@ -525,7 +581,15 @@ impl YoutubeServer {
 impl YoutubeServer {
     #[tool(
         name = "youtube_transcript",
-        description = "Experimental: public Show transcript text or an SRT/VTT caption file. Unofficial and undocumented — not a Data API method; can break. Do not use for discovery or captions.download. Quota: 1 local transcript fetch; cached for 30 days by default (repeat costs 0; bypass_cache: true refreshes)."
+        title = "YouTube Transcript (Experimental)",
+        description = "Experimental: public Show transcript text or an SRT/VTT caption file. Unofficial and undocumented — not a Data API method; can break. Do not use for discovery or captions.download. Quota: 1 local transcript fetch; cached for 30 days by default (repeat costs 0; bypass_cache: true refreshes).",
+        annotations(
+            title = "YouTube Transcript (Experimental)",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn youtube_transcript(
         &self,
@@ -927,5 +991,56 @@ mod tests {
         );
         assert_eq!(info.instructions.as_deref(), Some("instructions"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn all_tools_expose_titles_and_read_only_annotations() {
+        let router = YoutubeServer::data_api_router()
+            + YoutubeServer::status_router()
+            + YoutubeServer::transcript_router();
+        let tools = router.list_all();
+        assert_eq!(tools.len(), 8);
+        for tool in tools {
+            let title = tool
+                .title
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| panic!("tool {} missing title", tool.name));
+            let ann = tool
+                .annotations
+                .as_ref()
+                .unwrap_or_else(|| panic!("tool {} missing annotations", tool.name));
+            assert_eq!(
+                ann.title.as_deref(),
+                Some(title),
+                "tool {} annotation title mismatch",
+                tool.name
+            );
+            assert_eq!(
+                ann.read_only_hint,
+                Some(true),
+                "tool {} read_only_hint",
+                tool.name
+            );
+            assert_eq!(
+                ann.destructive_hint,
+                Some(false),
+                "tool {} destructive_hint",
+                tool.name
+            );
+            assert_eq!(
+                ann.idempotent_hint,
+                Some(true),
+                "tool {} idempotent_hint",
+                tool.name
+            );
+            let expected_open_world = tool.name != "youtube_quota_status";
+            assert_eq!(
+                ann.open_world_hint,
+                Some(expected_open_world),
+                "tool {} open_world_hint",
+                tool.name
+            );
+        }
     }
 }
