@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -17,6 +18,16 @@ pub enum ConfigError {
     PromptYaml {
         path: PathBuf,
         source: serde_yaml::Error,
+    },
+    #[error("read tool prompt {path}: {source}")]
+    ToolPrompt {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid tool prompt {path}: missing required section '{missing}'")]
+    InvalidToolPrompt {
+        path: PathBuf,
+        missing: &'static str,
     },
     #[error("bad integer in {name}: {value}")]
     BadInt { name: &'static str, value: String },
@@ -92,6 +103,11 @@ impl Config {
             &prompt,
             self.enable_transcript,
         ))
+    }
+
+    /// Load and validate `prompts/tools/*.md` descriptions for all registered tools.
+    pub fn load_tool_descriptions(&self) -> Result<BTreeMap<String, String>, ConfigError> {
+        crate::prompts::load_tool_descriptions(&self.prompts_dir, self.enable_transcript)
     }
 
     pub fn load(config_path: &Path) -> Result<Self, ConfigError> {

@@ -234,13 +234,26 @@ fn quota_status_tool_call_returns_budgets_without_network_or_debit() {
         .find(|t| t["name"] == "youtube_quota_status")
         .expect("youtube_quota_status missing from tools/list");
     let desc = quota_tool["description"].as_str().unwrap();
+    assert!(desc.contains("When to use"), "description: {desc}");
+    assert!(desc.contains("When not to use"), "description: {desc}");
     assert!(desc.contains("Quota: 0"), "description: {desc}");
-    assert!(desc.contains("Do not use"), "description: {desc}");
+
+    for tool in replies[&2]["result"]["tools"].as_array().unwrap() {
+        assert!(
+            tool.get("outputSchema").is_some(),
+            "tool {} missing outputSchema: {tool}",
+            tool["name"]
+        );
+    }
 
     let first_result = &replies[&3]["result"];
     assert_ne!(first_result["isError"], true, "{first_result}");
     let first_text = first_result["content"][0]["text"].as_str().unwrap();
     let first_body: serde_json::Value = serde_json::from_str(first_text).unwrap();
+    assert_eq!(
+        first_result["structuredContent"], first_body,
+        "structuredContent must match content[0].text JSON"
+    );
     let day = first_body["quota_day"].as_str().unwrap();
     assert_eq!(day.len(), 10, "expected YYYY-MM-DD quota_day, got {day}");
     assert_eq!(first_body["counters"]["search"]["spent"], 0);
@@ -289,6 +302,31 @@ fn missing_prompts_file_fails_loudly() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("server.yaml"), "stderr: {err}");
+}
+
+#[test]
+fn missing_tool_prompt_file_fails_loudly() {
+    let tmp = std::env::temp_dir().join(format!("yt-smoke-missing-tool-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("tools")).unwrap();
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/prompts/server.yaml"),
+        tmp.join("server.yaml"),
+    )
+    .unwrap();
+    let out = bin()
+        .env("YT_RUST_MCP_PROMPTS", &tmp)
+        .env(
+            "YT_RUST_MCP_CACHE_DIR",
+            std::env::temp_dir().join(format!("yt-smoke-mt-cache-{}", std::process::id())),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(".md"), "stderr: {err}");
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
