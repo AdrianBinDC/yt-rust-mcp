@@ -19,10 +19,10 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, ContentBlock, GetSkillRequestParams, GetSkillResult,
-    Implementation, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
-    ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
-    ReadResourceResponse, ServerCapabilities, ServerConfig,
+    CacheScope, CallToolResult, ContentBlock, DiscoverResult, GetSkillRequestParams,
+    GetSkillResult, Implementation, ListResourcesResult, ListSkillsResult, ListToolsResult,
+    PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
+    ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler};
@@ -699,6 +699,9 @@ impl YoutubeServer {
     }
 }
 
+/// Default SEP-2549 cache TTL (5 minutes) for static server discovery and catalogs.
+pub const STATIC_CATALOG_TTL_MS: u64 = STATIC_RESOURCE_TTL_MS;
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for YoutubeServer {
     fn get_info(&self) -> ServerConfig {
@@ -715,6 +718,29 @@ impl ServerHandler for YoutubeServer {
         )
         .with_server_info(server_info)
         .with_instructions(self.instructions.clone())
+    }
+
+    fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<DiscoverResult, rmcp::ErrorData>> + Send + '_
+    {
+        std::future::ready(Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        )
+        .with_ttl_ms(STATIC_CATALOG_TTL_MS)
+        .with_cache_scope(CacheScope::Public)))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, rmcp::ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tool_router.list_all())
+            .with_ttl_ms(STATIC_CATALOG_TTL_MS)
+            .with_cache_scope(CacheScope::Public))
     }
 
     async fn list_skills(

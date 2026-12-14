@@ -92,6 +92,8 @@ fn roundtrip_tools_list(enable_transcript: bool) -> (String, Vec<String>) {
     );
     let instructions = init["result"]["instructions"].as_str().unwrap().to_string();
     let tools = tools.unwrap();
+    assert!(tools["result"].get("ttlMs").is_none(), "{tools}");
+    assert!(tools["result"].get("cacheScope").is_none(), "{tools}");
     let tool_list = tools["result"]["tools"].as_array().unwrap();
     for tool in tool_list {
         let name = tool["name"].as_str().unwrap();
@@ -441,6 +443,10 @@ fn skills_and_local_resources_work_with_zero_quota_debit() {
     let quota_json: serde_json::Value =
         serde_json::from_str(quota_res["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(quota_json["counters"]["search"]["spent"], 0);
+
+    let discover_res = &replies[&1]["result"];
+    assert_eq!(discover_res["ttlMs"], 300_000);
+    assert_eq!(discover_res["cacheScope"], "public");
 
     let cfg_res = &replies[&7]["result"];
     assert_eq!(cfg_res["ttlMs"], 300_000);
