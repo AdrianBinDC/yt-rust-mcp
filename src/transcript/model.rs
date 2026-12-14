@@ -2,6 +2,15 @@ use crate::error::ToolError;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+/// Optional read-time slicing/pagination parameters applied over cached cues.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptSlice {
+    pub start_ms: Option<u64>,
+    pub end_ms: Option<u64>,
+    pub max_chars: Option<usize>,
+    pub cursor: Option<String>,
+}
+
 /// Structured output returned by `youtube_transcript`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TranscriptOutput {
@@ -15,6 +24,22 @@ pub struct TranscriptOutput {
     pub format: String,
     /// True if served from local SQLite cache.
     pub cached: bool,
+    /// Character count of the returned transcript text/body chunk.
+    pub char_count: usize,
+    /// Total character count of the full (or time-windowed) transcript.
+    pub total_char_count: usize,
+    /// Number of cues included in this response.
+    pub cue_count: usize,
+    /// Total number of cues in the cached transcript.
+    pub total_cue_count: usize,
+    /// Total duration of the cached transcript in milliseconds, when non-empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// True when output was chunked and more cues follow via `next_cursor`.
+    pub truncated: bool,
+    /// Opaque pagination cursor to pass as `cursor` for the next chunk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// Plain transcript text (present when `format` is `text`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
