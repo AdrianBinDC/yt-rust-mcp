@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -535,12 +535,16 @@ impl YoutubeServer {
     }
 }
 
-#[tool_handler(name = "yt-rust-mcp", version = "0.1.0", router = self.tool_router)]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for YoutubeServer {
     fn get_info(&self) -> ServerConfig {
-        let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
-        config.instructions = Some(self.instructions.clone());
-        config
+        let server_info = Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+            .with_title("YouTube Read-Only MCP")
+            .with_description(env!("CARGO_PKG_DESCRIPTION"))
+            .with_website_url("https://github.com/AdrianBinDC/yt-rust-mcp");
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(server_info)
+            .with_instructions(self.instructions.clone())
     }
 }
 
@@ -870,5 +874,58 @@ mod tests {
             names.iter().any(|n| n == "youtube_quota_status"),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn get_info_advertises_yt_rust_mcp_implementation_metadata() {
+        let path = std::env::temp_dir().join(format!(
+            "yt-server-info-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let store = Store::open(&path, 2048).unwrap();
+        let config = Config {
+            search_budget: 100,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            max_entries: 50,
+            max_pages_hard_cap: 5,
+            sqlite_page_cache_kib: 2048,
+            ttl_seconds: crate::config::TtlSeconds {
+                search: 3600,
+                videos: 86400,
+                channels: 604800,
+                playlists: 604800,
+                playlist_items: 86400,
+                transcript: 86400,
+            },
+            cache_dir: std::env::temp_dir(),
+            db_path: path.clone(),
+            prompts_dir: std::path::PathBuf::from("prompts"),
+            enable_transcript: false,
+            transcript_default_lang: None,
+        };
+        let http = ReqwestYoutube::new("dummy-key".to_string()).unwrap();
+        let server = YoutubeServer::new(config, store, http, None, "instructions".to_string());
+        let info = server.get_info();
+        assert_eq!(info.server_info.name, "yt-rust-mcp");
+        assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            info.server_info.title.as_deref(),
+            Some("YouTube Read-Only MCP")
+        );
+        assert_eq!(
+            info.server_info.description.as_deref(),
+            Some(env!("CARGO_PKG_DESCRIPTION"))
+        );
+        assert_eq!(
+            info.server_info.website_url.as_deref(),
+            Some("https://github.com/AdrianBinDC/yt-rust-mcp")
+        );
+        assert_eq!(info.instructions.as_deref(), Some("instructions"));
+        let _ = std::fs::remove_file(&path);
     }
 }
