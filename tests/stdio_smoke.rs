@@ -16,6 +16,10 @@ fn bin() -> Command {
         .env(
             "YT_RUST_MCP_PROMPTS",
             concat!(env!("CARGO_MANIFEST_DIR"), "/prompts"),
+        )
+        .env(
+            "YT_RUST_MCP_SKILLS",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/skills"),
         );
     // Pin off so a developer .env cannot enable via dotenvy (it won't override).
     cmd.env("ENABLE_MCP_TRANSCRIPT", "0");
@@ -346,4 +350,110 @@ fn missing_api_key_points_at_setup() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("YOUTUBE_API_KEY is not set"), "stderr: {err}");
     assert!(err.contains("docs/SETUP.md"), "stderr: {err}");
+}
+
+#[test]
+fn skills_and_local_resources_work_with_zero_quota_debit() {
+    let cache = std::env::temp_dir().join(format!("yt-smoke-skills-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let mut child = bin()
+        .env("YT_RUST_MCP_CACHE_DIR", &cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                let _ = tx.send(v);
+            }
+        }
+    });
+
+    let meta_2026 = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let msgs = [
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta_2026}}}}}"#
+        ),
+        format!(r#"{{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{{{meta_2026}}}}}"#),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"skills/get","params":{{"uri":"skill://youtube-quota-hygiene/SKILL.md",{meta_2026}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"resources/directory/read","params":{{"uri":"skill://youtube-quota-hygiene/references",{meta_2026}}}}}"#
+        ),
+        format!(r#"{{"jsonrpc":"2.0","id":5,"method":"resources/list","params":{{{meta_2026}}}}}"#),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{{"uri":"youtube://quota/status",{meta_2026}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{{"uri":"youtube://server/config",{meta_2026}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{{"uri":"youtube://unknown/item",{meta_2026}}}}}"#
+        ),
+    ];
+    for msg in msgs {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    stdin.flush().unwrap();
+
+    let mut replies = std::collections::HashMap::new();
+    while replies.len() < 8 {
+        let v = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("no reply from server");
+        if let Some(id) = v["id"].as_i64() {
+            replies.insert(id, v);
+        }
+    }
+
+    let skills = replies[&2]["result"]["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 3, "{skills:?}");
+    let skill_get = &replies[&3]["result"]["skill"];
+    assert_eq!(skill_get["frontmatter"]["name"], "youtube-quota-hygiene");
+    assert!(skill_get["resources"].as_array().unwrap().len() >= 2);
+
+    let dir_items = replies[&4]["result"]["resources"].as_array().unwrap();
+    assert_eq!(dir_items.len(), 1);
+    assert_eq!(
+        dir_items[0]["uri"],
+        "skill://youtube-quota-hygiene/references/quota-reference.md"
+    );
+
+    let res_uris: Vec<&str> = replies[&5]["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["uri"].as_str())
+        .collect();
+    assert!(res_uris.contains(&"youtube://quota/status"));
+    assert!(res_uris.contains(&"youtube://server/config"));
+
+    let quota_res = &replies[&6]["result"];
+    assert_eq!(quota_res["ttlMs"], 0);
+    assert_eq!(quota_res["cacheScope"], "private");
+    let quota_json: serde_json::Value =
+        serde_json::from_str(quota_res["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(quota_json["counters"]["search"]["spent"], 0);
+
+    let cfg_res = &replies[&7]["result"];
+    assert_eq!(cfg_res["ttlMs"], 300_000);
+    assert_eq!(cfg_res["cacheScope"], "public");
+    let cfg_text = cfg_res["contents"][0]["text"].as_str().unwrap();
+    assert!(!cfg_text.contains("YOUTUBE_API_KEY"));
+    assert!(!cfg_text.contains("dummy-key"));
+
+    let err_code = replies[&8]["error"]["code"].as_i64().unwrap();
+    assert_eq!(err_code, -32602, "{}", replies[&8]);
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "server exited with {status}");
+    let _ = std::fs::remove_dir_all(&cache);
 }

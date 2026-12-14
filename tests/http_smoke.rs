@@ -26,6 +26,10 @@ fn spawn_http(port: u16) -> (Child, std::path::PathBuf) {
             "YT_RUST_MCP_PROMPTS",
             concat!(env!("CARGO_MANIFEST_DIR"), "/prompts"),
         )
+        .env(
+            "YT_RUST_MCP_SKILLS",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/skills"),
+        )
         .env("YT_RUST_MCP_CACHE_DIR", &cache)
         .env_remove("ENABLE_MCP_TRANSCRIPT")
         .stdin(Stdio::null())
@@ -164,6 +168,12 @@ fn http_health_and_initialize() {
         assert_expected_server_info(
             &discover_json["result"]["_meta"]["io.modelcontextprotocol/serverInfo"],
             "2026-07-28 server/discover",
+        );
+        let caps = &discover_json["result"]["capabilities"];
+        assert!(caps.get("resources").is_some(), "missing resources: {caps}");
+        assert_eq!(
+            caps["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"], true,
+            "missing skills extension: {caps}"
         );
 
         // Disallowed browser Origin must be rejected with 403.
