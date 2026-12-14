@@ -22,7 +22,12 @@ fn bin() -> Command {
             concat!(env!("CARGO_MANIFEST_DIR"), "/skills"),
         );
     // Pin off so a developer .env cannot enable via dotenvy (it won't override).
-    cmd.env("ENABLE_MCP_TRANSCRIPT", "0");
+    cmd.env("ENABLE_MCP_TRANSCRIPT", "0")
+        .env(
+            "XDG_CONFIG_HOME",
+            std::env::temp_dir().join("yt-smoke-no-xdg"),
+        )
+        .env_remove("YT_RUST_MCP_USER_CONFIG");
     cmd
 }
 
@@ -557,6 +562,77 @@ fn prompts_and_completions_work_with_zero_network() {
     assert_eq!(comp["values"], serde_json::json!(["en", "es"]));
     assert_eq!(comp["total"], 2);
     assert_eq!(comp["hasMore"], false);
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "server exited with {status}");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn user_config_override_in_cache_dir_updates_transcript_budget() {
+    let cache = std::env::temp_dir().join(format!("yt-smoke-ucfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("config.toml"), "transcript_budget = 777\n").unwrap();
+
+    let mut child = bin()
+        .env("YT_RUST_MCP_CACHE_DIR", &cache)
+        .env_remove("YOUTUBE_TRANSCRIPT_BUDGET")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                let _ = tx.send(v);
+            }
+        }
+    });
+
+    for msg in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"youtube_quota_status","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"youtube://server/config"}}"#,
+    ] {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    stdin.flush().unwrap();
+
+    let mut replies = std::collections::HashMap::new();
+    while replies.len() < 3 {
+        let v = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("no reply from server");
+        if let Some(id) = v["id"].as_i64() {
+            replies.insert(id, v);
+        }
+    }
+
+    let quota_body: serde_json::Value = serde_json::from_str(
+        replies[&2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(quota_body["counters"]["transcript"]["budget"], 777);
+    assert_eq!(quota_body["counters"]["search"]["budget"], 100);
+
+    let cfg_body: serde_json::Value = serde_json::from_str(
+        replies[&3]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cfg_body["transcript_budget"], 777);
+    assert_eq!(cfg_body["user_config_loaded"], true);
 
     drop(stdin);
     let status = child.wait().unwrap();

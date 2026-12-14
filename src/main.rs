@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_path = std::env::var_os("YT_RUST_MCP_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("config/default.toml"));
-    let config = Config::load(&config_path)?;
+    let config = Config::load_layered(&config_path)?;
     let api_key = youtube_api_key().map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
     let store = Store::open(&config.db_path, config.sqlite_page_cache_kib)?;
     let instructions = config.load_instructions()?;

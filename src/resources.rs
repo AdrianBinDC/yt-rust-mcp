@@ -41,6 +41,7 @@ pub fn sanitized_config_json(config: &Config) -> Value {
         "max_pages_hard_cap": config.max_pages_hard_cap,
         "enable_transcript": config.enable_transcript,
         "transcript_default_lang": config.transcript_default_lang,
+        "user_config_loaded": config.user_config_loaded,
         "ttl_seconds": {
             "search": config.ttl_seconds.search,
             "videos": config.ttl_seconds.videos,
@@ -117,6 +118,7 @@ mod tests {
             skills_dir: PathBuf::from("/secret/host/skills"),
             enable_transcript: false,
             transcript_default_lang: Some("en".into()),
+            user_config_loaded: false,
         }
     }
 

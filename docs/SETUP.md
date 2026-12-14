@@ -134,7 +134,8 @@ Set `YOUTUBE_API_KEY` (`.env` or the environment). Optional:
 | `YOUTUBE_NON_SEARCH_BUDGET` | 10000 | Daily non-search budget |
 | `YOUTUBE_TRANSCRIPT_BUDGET` | 200 | Daily live transcript fetch budget (raise for heavy digests; cached repeats cost 0) |
 | `YT_RUST_MCP_CACHE_DIR` | OS cache dir | Where the SQLite cache and quota counters live |
-| `YT_RUST_MCP_CONFIG` | `config/default.toml` | Config file. Startup fails if unreadable |
+| `YT_RUST_MCP_CONFIG` | `config/default.toml` | Base config file. Startup fails if unreadable |
+| `YT_RUST_MCP_USER_CONFIG` | auto-discovered | Optional partial TOML override (e.g. `transcript_budget = 1000`). When unset, checks `<cache_dir>/config.toml` (e.g. `/data/config.toml`), `~/.config/yt-rust-mcp/config.toml`, then `config/local.toml` |
 | `YT_RUST_MCP_PROMPTS` | `prompts` | Directory holding `server.yaml` and `tools/*.md`. Startup fails if missing |
 | `YT_RUST_MCP_SKILLS` | `skills` | Directory holding SEP-2640 `SKILL.md` bundles. Startup fails if unreadable |
 | `YT_RUST_MCP_HTTP` | off | Set `1`/`true` to enable Streamable HTTP when `--http` is omitted |
