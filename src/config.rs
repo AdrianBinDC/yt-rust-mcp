@@ -37,6 +37,8 @@ pub enum ConfigError {
     InvalidTtl { field: &'static str, value: i64 },
     #[error("invalid {field}: {value} (must be >= 0)")]
     InvalidBudget { field: &'static str, value: i64 },
+    #[error("invalid {field}: {value} (must be > 0)")]
+    InvalidLimit { field: &'static str, value: i64 },
 }
 
 /// Cache freshness windows in seconds (configured in `config/default.toml`; all must be `> 0`).
@@ -86,6 +88,8 @@ pub struct Config {
     pub enable_transcript: bool,
     /// When the tool omits `lang`, prefer this caption language (e.g. `en`).
     pub transcript_default_lang: Option<String>,
+    /// Optional global inline character cap for `youtube_transcript` responses.
+    pub transcript_max_inline_chars: Option<usize>,
     /// True when a layered user override TOML file was applied on top of base config.
     pub user_config_loaded: bool,
 }
@@ -99,6 +103,8 @@ struct FileConfig {
     max_pages_hard_cap: u32,
     sqlite_page_cache_kib: i64,
     cache_dir: Option<PathBuf>,
+    #[serde(default)]
+    transcript_max_inline_chars: Option<usize>,
     ttl_seconds: TtlSeconds,
 }
 
@@ -123,6 +129,7 @@ struct PartialConfig {
     max_pages_hard_cap: Option<u32>,
     sqlite_page_cache_kib: Option<i64>,
     cache_dir: Option<PathBuf>,
+    transcript_max_inline_chars: Option<usize>,
     ttl_seconds: Option<PartialTtlSeconds>,
 }
 
@@ -148,6 +155,9 @@ impl FileConfig {
         }
         if let Some(v) = patch.cache_dir {
             self.cache_dir = Some(v);
+        }
+        if let Some(v) = patch.transcript_max_inline_chars {
+            self.transcript_max_inline_chars = Some(v);
         }
         if let Some(ttl) = patch.ttl_seconds {
             if let Some(v) = ttl.search {
@@ -236,6 +246,28 @@ impl Config {
                 return Err(ConfigError::InvalidBudget { field, value });
             }
         }
+        if let Some(0) = file.transcript_max_inline_chars {
+            return Err(ConfigError::InvalidLimit {
+                field: "transcript_max_inline_chars",
+                value: 0,
+            });
+        }
+        let transcript_max_inline_chars = match env_trimmed("YOUTUBE_TRANSCRIPT_MAX_INLINE_CHARS") {
+            Some(raw) => {
+                let parsed: i64 = raw.parse().map_err(|_| ConfigError::BadInt {
+                    name: "YOUTUBE_TRANSCRIPT_MAX_INLINE_CHARS",
+                    value: raw,
+                })?;
+                if parsed <= 0 {
+                    return Err(ConfigError::InvalidLimit {
+                        field: "transcript_max_inline_chars",
+                        value: parsed,
+                    });
+                }
+                Some(parsed as usize)
+            }
+            None => file.transcript_max_inline_chars,
+        };
         let cache_dir = resolve_cache_dir(file.cache_dir);
         let prompts_dir = std::env::var_os("YT_RUST_MCP_PROMPTS")
             .map(PathBuf::from)
@@ -257,6 +289,7 @@ impl Config {
             skills_dir,
             enable_transcript: env_flag("ENABLE_MCP_TRANSCRIPT"),
             transcript_default_lang: env_trimmed("DEFAULT_TRANSCRIPT_LANGUAGE"),
+            transcript_max_inline_chars,
             user_config_loaded,
         })
     }

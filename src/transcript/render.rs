@@ -3,9 +3,80 @@ use crate::transcript::model::{Cue, Format};
 pub fn render(format: Format, cues: &[Cue]) -> String {
     match format {
         Format::Text => render_text(cues),
-        Format::Srt => render_timed(cues, true, true),
-        Format::Vtt => format!("WEBVTT\n\n{}", render_timed(cues, false, false)),
+        Format::Srt => render_timed(cues, true, true, 0),
+        Format::Vtt => format!("WEBVTT\n\n{}", render_timed(cues, false, false, 0)),
     }
+}
+
+/// Render cues starting at `start_cue_idx` up to an optional `max_chars` character cap.
+/// Returns `(rendered, emitted_cues, next_cue_idx)`. Always emits at least 1 cue when
+/// `start_cue_idx < cues.len()` so cursor pagination always makes forward progress.
+pub fn render_chunk(
+    format: Format,
+    cues: &[Cue],
+    start_cue_idx: usize,
+    max_chars: Option<usize>,
+) -> (String, usize, usize) {
+    if start_cue_idx >= cues.len() {
+        let empty = match format {
+            Format::Vtt => "WEBVTT\n\n".to_string(),
+            Format::Text | Format::Srt => String::new(),
+        };
+        return (empty, 0, cues.len());
+    }
+    let slice = &cues[start_cue_idx..];
+    let Some(limit) = max_chars else {
+        let rendered = match format {
+            Format::Text => render_text(slice),
+            Format::Srt => render_timed(slice, true, true, start_cue_idx),
+            Format::Vtt => format!(
+                "WEBVTT\n\n{}",
+                render_timed(slice, false, false, start_cue_idx)
+            ),
+        };
+        return (rendered, slice.len(), cues.len());
+    };
+
+    let mut out = match format {
+        Format::Vtt => String::from("WEBVTT\n\n"),
+        Format::Text | Format::Srt => String::new(),
+    };
+    let mut char_len = out.chars().count();
+    let mut emitted = 0;
+    for (offset, cue) in slice.iter().enumerate() {
+        let piece = render_single_cue(format, cue, start_cue_idx + offset);
+        let piece_chars = piece.chars().count();
+        if emitted > 0 && char_len + piece_chars > limit {
+            break;
+        }
+        out.push_str(&piece);
+        char_len += piece_chars;
+        emitted += 1;
+    }
+    (out, emitted, start_cue_idx + emitted)
+}
+
+fn render_single_cue(format: Format, cue: &Cue, index: usize) -> String {
+    match format {
+        Format::Text => format!("{}\n", cue.text),
+        Format::Srt => format_timed_cue(cue, index, true, true),
+        Format::Vtt => format_timed_cue(cue, index, false, false),
+    }
+}
+
+fn format_timed_cue(cue: &Cue, index: usize, comma: bool, numbered: bool) -> String {
+    let mut out = String::new();
+    if numbered {
+        out.push_str(&format!("{}\n", index + 1));
+    }
+    let end = cue.start_ms.saturating_add(cue.duration_ms);
+    out.push_str(&timestamp(cue.start_ms, comma));
+    out.push_str(" --> ");
+    out.push_str(&timestamp(end, comma));
+    out.push('\n');
+    out.push_str(&cue.text);
+    out.push_str("\n\n");
+    out
 }
 
 fn render_text(cues: &[Cue]) -> String {
@@ -20,19 +91,15 @@ fn render_text(cues: &[Cue]) -> String {
     out
 }
 
-fn render_timed(cues: &[Cue], comma: bool, numbered: bool) -> String {
+fn render_timed(cues: &[Cue], comma: bool, numbered: bool, index_offset: usize) -> String {
     let mut out = String::new();
-    for (index, cue) in cues.iter().enumerate() {
-        if numbered {
-            out.push_str(&format!("{}\n", index + 1));
-        }
-        let end = cue.start_ms.saturating_add(cue.duration_ms);
-        out.push_str(&timestamp(cue.start_ms, comma));
-        out.push_str(" --> ");
-        out.push_str(&timestamp(end, comma));
-        out.push('\n');
-        out.push_str(&cue.text);
-        out.push_str("\n\n");
+    for (offset, cue) in cues.iter().enumerate() {
+        out.push_str(&format_timed_cue(
+            cue,
+            index_offset + offset,
+            comma,
+            numbered,
+        ));
     }
     out
 }

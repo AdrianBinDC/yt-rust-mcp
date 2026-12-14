@@ -10,7 +10,7 @@ use crate::resources::{
 };
 use crate::store::{QuotaLimits, QuotaStatus, Store};
 use crate::transcript::execute::{execute as transcript_execute, ReqwestTranscript};
-use crate::transcript::model::TranscriptOutput;
+use crate::transcript::model::{TranscriptOutput, TranscriptSlice};
 use crate::youtube::{check_auth_only, prepare, Method, ReqwestYoutube};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
@@ -181,9 +181,11 @@ impl YoutubeServer {
 
     /// Blocking, like `run`: call only from spawn_blocking.
     fn run_transcript(&self, args: TranscriptArgs) -> Result<Value, ToolError> {
-        let (video_id, lang, format, bypass_cache) = prepare_transcript(&args)?;
+        let prepared = prepare_transcript(&args)?;
         // Tool `lang` wins; otherwise DEFAULT_TRANSCRIPT_LANGUAGE when set.
-        let lang = lang.or_else(|| self.config.transcript_default_lang.clone());
+        let lang = prepared
+            .lang
+            .or_else(|| self.config.transcript_default_lang.clone());
         let tz =
             TimeZone::get("America/Los_Angeles").map_err(|e| ToolError::Store(e.to_string()))?;
         let now_zoned = ZonedDateTime::now().with_time_zone(tz);
@@ -199,10 +201,12 @@ impl YoutubeServer {
         transcript_execute(
             &store,
             http.as_ref(),
-            &video_id,
+            &prepared.video_id,
             lang.as_deref(),
-            format.as_deref(),
-            bypass_cache,
+            prepared.format.as_deref(),
+            prepared.bypass_cache,
+            &prepared.slice,
+            self.config.transcript_max_inline_chars,
             self.config.ttl_seconds.transcript,
             self.config.transcript_budget,
             now,
@@ -516,6 +520,18 @@ struct TranscriptArgs {
     /// Output format: `text` (default), `srt`, or `vtt`.
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<String>,
+    /// Optional start timestamp filter in milliseconds (inclusive of overlapping cues).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_ms: Option<u64>,
+    /// Optional end timestamp filter in milliseconds (exclusive of cues starting at or after `end_ms`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_ms: Option<u64>,
+    /// Optional maximum output characters per chunk (must be > 0); overrides `transcript_max_inline_chars`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_chars: Option<usize>,
+    /// Pagination cursor (`next_cursor` from a previous chunked response, e.g. `cue:42`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
     /// When true, bypass the 30-day SQLite transcript cache and re-fetch (default false).
     #[serde(skip_serializing_if = "Option::is_none")]
     bypass_cache: Option<bool>,
@@ -537,11 +553,17 @@ fn prepare_quota_status(args: &QuotaStatusArgs) -> Result<(), ToolError> {
     Ok(())
 }
 
-/// Returns (video_id, lang, format, bypass_cache). Format and id shape are
-/// validated later by `execute`.
-fn prepare_transcript(
-    args: &TranscriptArgs,
-) -> Result<(String, Option<String>, Option<String>, bool), ToolError> {
+#[derive(Debug)]
+struct PreparedTranscript {
+    video_id: String,
+    lang: Option<String>,
+    format: Option<String>,
+    bypass_cache: bool,
+    slice: TranscriptSlice,
+}
+
+/// Format and id shape are validated later by `execute`.
+fn prepare_transcript(args: &TranscriptArgs) -> Result<PreparedTranscript, ToolError> {
     check_auth_only(&args.extra)?;
     if let Some(name) = args.extra.keys().next() {
         return Err(ToolError::UnknownParam(name.clone()));
@@ -551,12 +573,18 @@ fn prepare_transcript(
         .clone()
         .filter(|id| !id.is_empty())
         .ok_or(ToolError::MissingSelector("video_id"))?;
-    Ok((
+    Ok(PreparedTranscript {
         video_id,
-        args.lang.clone(),
-        args.format.clone(),
-        args.bypass_cache.unwrap_or(false),
-    ))
+        lang: args.lang.clone(),
+        format: args.format.clone(),
+        bypass_cache: args.bypass_cache.unwrap_or(false),
+        slice: TranscriptSlice {
+            start_ms: args.start_ms,
+            end_ms: args.end_ms,
+            max_chars: args.max_chars,
+            cursor: args.cursor.clone(),
+        },
+    })
 }
 
 #[tool_router(router = data_api_router)]
@@ -1203,6 +1231,7 @@ mod tests {
             skills_dir: std::path::PathBuf::from("skills"),
             enable_transcript: false,
             transcript_default_lang: None,
+            transcript_max_inline_chars: None,
             user_config_loaded: false,
         };
         let http = ReqwestYoutube::new("dummy-key".to_string()).unwrap();
@@ -1363,6 +1392,7 @@ mod tests {
             skills_dir: std::path::PathBuf::from("skills"),
             enable_transcript: false,
             transcript_default_lang: None,
+            transcript_max_inline_chars: None,
             user_config_loaded: false,
         };
         let http = ReqwestYoutube::new("dummy-key".to_string()).unwrap();
