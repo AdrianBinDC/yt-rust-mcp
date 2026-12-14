@@ -169,12 +169,86 @@ fn http_health_and_initialize() {
             &discover_json["result"]["_meta"]["io.modelcontextprotocol/serverInfo"],
             "2026-07-28 server/discover",
         );
+        assert_eq!(discover_json["result"]["ttlMs"], 300_000);
+        assert_eq!(discover_json["result"]["cacheScope"], "public");
         let caps = &discover_json["result"]["capabilities"];
         assert!(caps.get("resources").is_some(), "missing resources: {caps}");
         assert_eq!(
             caps["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"], true,
             "missing skills extension: {caps}"
         );
+
+        // Stateless 2026-07-28 tools/list with SEP-2243 headers.
+        let tools_list_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+        let tools_list_resp = http_post_json(
+            port,
+            "/mcp",
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/list"),
+            ],
+            tools_list_req,
+        );
+        let (tl_head, _) = tools_list_resp.split_once("\r\n\r\n").unwrap();
+        assert!(
+            !tl_head.to_ascii_lowercase().contains("mcp-session-id:"),
+            "stateless tools/list must not set Mcp-Session-Id:\n{tl_head}"
+        );
+        let tools_list_json = parse_http_jsonrpc(&tools_list_resp);
+        assert_eq!(tools_list_json["result"]["ttlMs"], 300_000);
+        assert_eq!(tools_list_json["result"]["cacheScope"], "public");
+        assert_eq!(
+            tools_list_json["result"]["tools"].as_array().unwrap().len(),
+            7
+        );
+
+        // Stateless 2026-07-28 tools/call (youtube_quota_status) with Mcp-Method + Mcp-Name.
+        let quota_call_req = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"youtube_quota_status","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+        let quota_call_resp = http_post_json(
+            port,
+            "/mcp",
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "youtube_quota_status"),
+            ],
+            quota_call_req,
+        );
+        let (qc_head, _) = quota_call_resp.split_once("\r\n\r\n").unwrap();
+        assert!(
+            !qc_head.to_ascii_lowercase().contains("mcp-session-id:"),
+            "stateless tools/call must not set Mcp-Session-Id:\n{qc_head}"
+        );
+        let quota_call_json = parse_http_jsonrpc(&quota_call_resp);
+        assert!(quota_call_json["result"]["structuredContent"]["quota_day"].is_string());
+        assert!(quota_call_json["result"]["content"][0]["text"].is_string());
+
+        // Mismatched Mcp-Method / Mcp-Name header returns HTTP 400 and JSON-RPC -32020.
+        let mismatch_resp = http_post_json(
+            port,
+            "/mcp",
+            &[
+                ("MCP-Protocol-Version", "2026-07-28"),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "wrong_tool"),
+            ],
+            quota_call_req,
+        );
+        let (mm_head, mm_body) = mismatch_resp.split_once("\r\n\r\n").unwrap();
+        assert!(
+            mm_head.starts_with("HTTP/1.1 400"),
+            "expected HTTP 400 for Mcp-Name mismatch, got:\n{mismatch_resp}"
+        );
+        let mm_json: serde_json::Value = serde_json::from_str(mm_body.trim()).unwrap();
+        assert_eq!(mm_json["error"]["code"], -32020);
+
+        // Legacy 2025-11-25 initialize omits 2026-07-28 cache hints.
+        let init_2025 = r#"{"jsonrpc":"2.0","id":5,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"http-smoke-legacy","version":"0"}}}"#;
+        let init_2025_resp = http_post_json(port, "/mcp", &[], init_2025);
+        let init_2025_json = parse_http_jsonrpc(&init_2025_resp);
+        assert_eq!(init_2025_json["result"]["protocolVersion"], "2025-11-25");
+        assert!(init_2025_json["result"].get("ttlMs").is_none());
+        assert!(init_2025_json["result"].get("cacheScope").is_none());
 
         // Disallowed browser Origin must be rejected with 403.
         let evil_origin_resp = http_post_json(
