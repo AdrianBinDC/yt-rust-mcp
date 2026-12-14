@@ -218,13 +218,14 @@ fn quota_status_tool_call_returns_budgets_without_network_or_debit() {
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"youtube_quota_status","arguments":{}}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"youtube_quota_status"}}"#,
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"youtube_quota_status","arguments":{"mine":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"youtube_quota_status","arguments":{"bogus":true}}}"#,
     ] {
         writeln!(stdin, "{msg}").unwrap();
     }
     stdin.flush().unwrap();
 
     let mut replies = std::collections::HashMap::new();
-    while replies.len() < 5 {
+    while replies.len() < 6 {
         let v = rx
             .recv_timeout(Duration::from_secs(20))
             .expect("no reply from server");
@@ -282,11 +283,23 @@ fn quota_status_tool_call_returns_budgets_without_network_or_debit() {
         serde_json::from_str(second_result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(second_body, first_body);
 
-    // Unknown argument is refused as a tool error.
+    // Auth-only argument is refused as a tool error.
     let bad_result = &replies[&5]["result"];
     assert_eq!(bad_result["isError"], true, "{bad_result}");
     let bad_text = bad_result["content"][0]["text"].as_str().unwrap();
-    assert!(bad_text.contains("unknown parameter: mine"), "{bad_text}");
+    assert!(
+        bad_text.contains("refused auth-only parameter: mine"),
+        "{bad_text}"
+    );
+
+    // Unknown argument is refused as a tool error.
+    let unknown_result = &replies[&6]["result"];
+    assert_eq!(unknown_result["isError"], true, "{unknown_result}");
+    let unknown_text = unknown_result["content"][0]["text"].as_str().unwrap();
+    assert!(
+        unknown_text.contains("unknown parameter: bogus"),
+        "{unknown_text}"
+    );
 
     drop(stdin);
     let status = child.wait().unwrap();

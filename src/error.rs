@@ -55,6 +55,35 @@ pub enum ToolError {
 }
 
 impl ToolError {
+    /// Machine-readable error category for structured logging and diagnostics.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::QuotaExhausted { .. } => "quota_exhausted",
+            Self::AuthOnlyParam(_) => "auth_only_param",
+            Self::UnknownParam(_) => "unknown_param",
+            Self::VideosListPaging(_) => "videos_list_paging",
+            Self::MissingSelector(_) => "missing_selector",
+            Self::ConflictingChannelSelector => "conflicting_channel_selector",
+            Self::MaxPages { .. } => "max_pages",
+            Self::MaxResults { .. } => "max_results",
+            Self::MaxResultsOutOfRange { .. } => "max_results_out_of_range",
+            Self::InvalidParam { .. } => "invalid_param",
+            Self::ChannelNotFound(_) => "channel_not_found",
+            Self::MissingUploadsPlaylist(_) => "missing_uploads_playlist",
+            Self::Google { .. } => "google",
+            Self::GoogleUnreadable { .. } => "google_unreadable",
+            Self::Store(_) => "store",
+            Self::Http(_) => "http",
+            Self::InvalidVideoId => "invalid_video_id",
+            Self::InvalidFormat(_) => "invalid_format",
+            Self::NoCaptionTrack => "no_caption_track",
+            Self::NoCaptionLanguage(_) => "no_caption_language",
+            Self::BrowserTokenRequired => "browser_token_required",
+            Self::EmptyTranscript => "empty_transcript",
+            Self::Unplayable { .. } => "unplayable",
+        }
+    }
+
     /// Pull status and the first Google `reason`. The API key is not part of this body.
     pub fn from_google_body(status: u16, body: &str) -> Self {
         let parsed: serde_json::Value = match serde_json::from_str(body) {
@@ -82,5 +111,33 @@ mod tests {
         assert!(text.contains("403"));
         assert!(text.contains("quotaExceeded"));
         assert!(!text.contains("AIza"));
+    }
+
+    #[test]
+    fn kind_maps_representative_variants() {
+        assert_eq!(
+            ToolError::AuthOnlyParam("mine".into()).kind(),
+            "auth_only_param"
+        );
+        assert_eq!(
+            ToolError::UnknownParam("bogus".into()).kind(),
+            "unknown_param"
+        );
+        assert_eq!(
+            ToolError::VideosListPaging("max_results".into()).kind(),
+            "videos_list_paging"
+        );
+        assert_eq!(
+            ToolError::MissingSelector("video_id").kind(),
+            "missing_selector"
+        );
+        assert_eq!(
+            ToolError::Google {
+                status: 403,
+                reason: "quotaExceeded".into(),
+            }
+            .kind(),
+            "google"
+        );
     }
 }

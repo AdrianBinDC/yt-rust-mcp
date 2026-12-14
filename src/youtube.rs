@@ -117,6 +117,16 @@ impl Method {
             _ => "non_search",
         }
     }
+
+    pub fn tool_name(self) -> &'static str {
+        match self {
+            Self::Search => "youtube_search",
+            Self::Videos => "youtube_videos_list",
+            Self::Channels => "youtube_channels_list",
+            Self::Playlists => "youtube_playlists_list",
+            Self::PlaylistItems => "youtube_playlist_items_list",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
