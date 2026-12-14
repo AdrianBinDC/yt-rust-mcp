@@ -188,10 +188,12 @@ fn collect_payload_and_bypass_recommendations(
     out: &mut Vec<Recommendation>,
 ) {
     for t in tools {
-        if t.large_response_calls > 0 || t.avg_response_bytes > 16_384 {
+        if t.large_response_calls > 0
+            || t.avg_response_bytes >= LARGE_PAYLOAD_THRESHOLD_BYTES as i64
+        {
             let remediation = match t.tool.as_str() {
                 "youtube_channel_recent" => {
-                    "Keep include_description omitted/false unless full descriptions are needed.".into()
+                    "Keep include_description omitted/false and lower max_results (or pass published_after) when full descriptions or 50-item slices are not needed.".into()
                 }
                 "youtube_transcript" => {
                     if transcript_max_inline_chars.is_none() {
@@ -352,5 +354,46 @@ mod tests {
             .recommendations
             .iter()
             .any(|r| r.remediation.contains("transcript_max_inline_chars")));
+    }
+
+    #[test]
+    fn compact_channel_recent_below_large_threshold_emits_no_payload_warning() {
+        let metrics = StoredMetrics {
+            tools: vec![ToolMetricRaw {
+                tool: "youtube_channel_recent".into(),
+                calls: 1,
+                cache_hits: 0,
+                cache_misses: 1,
+                bypass_cache_calls: 0,
+                total_response_bytes: 18_000,
+                max_response_bytes: 18_000,
+                large_response_calls: 0,
+            }],
+            errors: Vec::new(),
+            cache_evictions: 0,
+        };
+        let report = build_diagnostics_report(sample_quota(), metrics, None);
+        assert!(report.recommendations.is_empty());
+
+        let large_metrics = StoredMetrics {
+            tools: vec![ToolMetricRaw {
+                tool: "youtube_channel_recent".into(),
+                calls: 1,
+                cache_hits: 0,
+                cache_misses: 1,
+                bypass_cache_calls: 0,
+                total_response_bytes: LARGE_PAYLOAD_THRESHOLD_BYTES as i64,
+                max_response_bytes: LARGE_PAYLOAD_THRESHOLD_BYTES as i64,
+                large_response_calls: 1,
+            }],
+            errors: Vec::new(),
+            cache_evictions: 0,
+        };
+        let large_report = build_diagnostics_report(sample_quota(), large_metrics, None);
+        assert_eq!(large_report.recommendations.len(), 1);
+        assert_eq!(large_report.recommendations[0].category, "payload");
+        assert!(large_report.recommendations[0]
+            .remediation
+            .contains("lower max_results"));
     }
 }

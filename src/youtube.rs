@@ -240,6 +240,9 @@ pub fn prepare(method: Method, raw: &Value, hard_cap: u32) -> Result<CallRequest
         // Agents often send limit / maxResults; fold into snake_case max_results.
         normalize_max_results_aliases(&mut obj);
     }
+    if method == Method::Search {
+        normalize_search_query_alias(&mut obj);
+    }
     let allowed = allowed_args(method);
     for name in obj.keys() {
         if !allowed.contains(&name.as_str()) {
@@ -404,6 +407,17 @@ fn normalize_max_results_aliases(obj: &mut serde_json::Map<String, Value>) {
     }
     if let Some(v) = obj.remove("limit").or_else(|| obj.remove("maxResults")) {
         obj.insert("max_results".to_string(), v);
+    }
+}
+
+/// Map `query` onto `q` on `youtube_search` when `q` is absent.
+fn normalize_search_query_alias(obj: &mut serde_json::Map<String, Value>) {
+    if obj.contains_key("q") {
+        obj.remove("query");
+        return;
+    }
+    if let Some(v) = obj.remove("query") {
+        obj.insert("q".to_string(), v);
     }
 }
 
@@ -586,5 +600,17 @@ mod tests {
             cache_key(Method::Videos, &raw.query),
             cache_key(Method::Videos, &compact.query)
         );
+    }
+
+    #[test]
+    fn search_aliases_query_to_q_and_non_search_still_refuses_query() {
+        let aliased = prepare(Method::Search, &json!({"query": "rust"}), 5).unwrap();
+        assert_eq!(aliased.query.get("q").map(String::as_str), Some("rust"));
+
+        let q_wins = prepare(Method::Search, &json!({"q": "rust", "query": "ignored"}), 5).unwrap();
+        assert_eq!(q_wins.query.get("q").map(String::as_str), Some("rust"));
+
+        let err = prepare(Method::Videos, &json!({"id": "abc", "query": "rust"}), 5).unwrap_err();
+        assert!(matches!(err, ToolError::UnknownParam(ref n) if n == "query"));
     }
 }
