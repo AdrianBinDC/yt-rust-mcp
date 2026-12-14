@@ -325,7 +325,7 @@ struct SearchArgs {
     /// Search query string (required unless filtering by another selector).
     #[serde(skip_serializing_if = "Option::is_none")]
     q: Option<String>,
-    /// Comma-separated resource parts to include (default `snippet`).
+    /// Comma-separated resource parts (default `snippet`; valid: `snippet`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
     /// Comma-separated resource types to search: `video`, `channel`, or `playlist`.
@@ -334,6 +334,7 @@ struct SearchArgs {
     type_: Option<String>,
     /// Result sort order: `relevance` (default), `date`, `rating`, `title`, `videoCount`, or `viewCount`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("enum" = ["relevance", "date", "rating", "title", "videoCount", "viewCount"]))]
     order: Option<String>,
     /// Restrict results to a single public channel id (`UC...`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,6 +347,7 @@ struct SearchArgs {
     published_before: Option<String>,
     /// Filter by video length (requires `type=video`): `any`, `short`, `medium`, or `long`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("enum" = ["any", "short", "medium", "long"]))]
     video_duration: Option<String>,
     /// ISO 3166-1 alpha-2 country code (e.g. `US`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -355,6 +357,7 @@ struct SearchArgs {
     relevance_language: Option<String>,
     /// Content filtering level: `moderate` (default), `none`, or `strict`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("enum" = ["moderate", "none", "strict"]))]
     safe_search: Option<String>,
     /// Page token from a previous response's `nextPageToken`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -383,7 +386,7 @@ struct VideosArgs {
     /// Comma-separated public video ids (1-50 ids, required).
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
-    /// Comma-separated resource parts (default `snippet,contentDetails,statistics`).
+    /// Comma-separated resource parts (default `snippet,contentDetails,statistics`; valid public parts: `id`, `snippet`, `contentDetails`, `statistics`, `status`, `player`, `topicDetails`, `recordingDetails`, `liveStreamingDetails`, `localizations`). Omit `snippet` (e.g. `contentDetails,statistics`) when descriptions are not needed.
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
     /// BCP-47 language code for localized metadata (e.g. `en`).
@@ -413,7 +416,7 @@ struct ChannelsArgs {
     /// Legacy YouTube username. Provide one of `id`, `for_handle`, or `for_username`.
     #[serde(skip_serializing_if = "Option::is_none")]
     for_username: Option<String>,
-    /// Comma-separated resource parts (default `snippet,contentDetails,statistics`).
+    /// Comma-separated resource parts (default `snippet,contentDetails,statistics`; valid public parts: `id`, `snippet`, `contentDetails`, `statistics`, `status`, `brandingSettings`, `topicDetails`, `localizations`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
     /// BCP-47 language code for localized metadata (e.g. `en`).
@@ -449,7 +452,7 @@ struct PlaylistsArgs {
     /// Public channel id (`UC...`) whose public playlists to list. Provide one of `id` or `channel_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     channel_id: Option<String>,
-    /// Comma-separated resource parts (default `snippet,contentDetails`).
+    /// Comma-separated resource parts (default `snippet,contentDetails`; valid public parts: `id`, `snippet`, `contentDetails`, `status`, `player`, `localizations`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
     /// BCP-47 language code for localized metadata (e.g. `en`).
@@ -485,7 +488,7 @@ struct PlaylistItemsArgs {
     /// Optional video id filter within the playlist.
     #[serde(skip_serializing_if = "Option::is_none")]
     video_id: Option<String>,
-    /// Comma-separated resource parts (default `snippet,contentDetails`).
+    /// Comma-separated resource parts (default `snippet,contentDetails`; valid public parts: `id`, `snippet`, `contentDetails`, `status`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
     /// Results per page (1-50, default 10).
@@ -519,6 +522,7 @@ struct TranscriptArgs {
     lang: Option<String>,
     /// Output format: `text` (default), `srt`, or `vtt`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("enum" = ["text", "srt", "vtt"]))]
     format: Option<String>,
     /// Optional start timestamp filter in milliseconds (inclusive of overlapping cues).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1176,6 +1180,55 @@ mod tests {
         assert_eq!(
             data_api_schema.get("additionalProperties"),
             Some(&Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn fixed_choice_args_emit_enums_and_data_api_part_docs_list_valid_values() {
+        let router = YoutubeServer::data_api_router()
+            + YoutubeServer::status_router()
+            + YoutubeServer::transcript_router();
+        let tools = router.list_all();
+        let by_name: BTreeMap<_, _> = tools.iter().map(|t| (t.name.as_ref(), t)).collect();
+
+        for name in [
+            "youtube_search",
+            "youtube_videos_list",
+            "youtube_channels_list",
+            "youtube_playlists_list",
+            "youtube_playlist_items_list",
+        ] {
+            let desc = by_name[name].input_schema["properties"]["part"]["description"]
+                .as_str()
+                .unwrap();
+            assert!(
+                desc.contains("valid"),
+                "{name} part description should list valid values: {desc}"
+            );
+        }
+
+        assert_eq!(
+            by_name["youtube_search"].input_schema["properties"]["order"]["enum"],
+            serde_json::json!([
+                "relevance",
+                "date",
+                "rating",
+                "title",
+                "videoCount",
+                "viewCount"
+            ])
+        );
+        assert_eq!(
+            by_name["youtube_search"].input_schema["properties"]["video_duration"]["enum"],
+            serde_json::json!(["any", "short", "medium", "long"])
+        );
+        assert_eq!(
+            by_name["youtube_search"].input_schema["properties"]["safe_search"]["enum"],
+            serde_json::json!(["moderate", "none", "strict"])
+        );
+        assert_eq!(
+            by_name["youtube_transcript"].input_schema["properties"]["format"]["enum"],
+            serde_json::json!(["text", "srt", "vtt"])
         );
     }
 
