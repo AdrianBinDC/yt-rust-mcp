@@ -7,6 +7,7 @@ rules: |
   Prefer an id lookup or youtube_channel_recent over youtube_search when the id or channel is already known.
   youtube_search spends the search counter. The other Data API tools spend non_search.
   youtube_quota_status inspects today's local daily budgets and cache counts without calling YouTube or spending quota.
+  youtube_diagnostics inspects local cache hit rates, payload sizes, error counts, and optimization recommendations without calling YouTube or spending quota.
 
 transcript: |
   youtube_transcript is experimental and unsupported. It reads YouTube's public

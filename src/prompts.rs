@@ -12,6 +12,7 @@ const CORE_TOOLS: &[&str] = &[
     "youtube_playlist_items_list",
     "youtube_channel_recent",
     "youtube_quota_status",
+    "youtube_diagnostics",
 ];
 
 const REQUIRED_TOOL_SECTIONS: &[&str] = &["When to use", "When not to use", "Quota"];
@@ -102,7 +103,7 @@ mod tests {
     #[test]
     fn without_transcript_omits_tool_and_paragraph() {
         let text = build_instructions(&sample(), false);
-        assert!(text.contains("Tools: youtube_search, youtube_videos_list, youtube_channels_list, youtube_playlists_list, youtube_playlist_items_list, youtube_channel_recent, youtube_quota_status."));
+        assert!(text.contains("Tools: youtube_search, youtube_videos_list, youtube_channels_list, youtube_playlists_list, youtube_playlist_items_list, youtube_channel_recent, youtube_quota_status, youtube_diagnostics."));
         assert!(!text.contains("youtube_transcript"));
         assert!(!text.contains("experimental"));
     }
@@ -110,19 +111,19 @@ mod tests {
     #[test]
     fn with_transcript_lists_tool_and_paragraph() {
         let text = build_instructions(&sample(), true);
-        assert!(text.contains("youtube_channel_recent, youtube_quota_status, youtube_transcript."));
+        assert!(text.contains("youtube_channel_recent, youtube_quota_status, youtube_diagnostics, youtube_transcript."));
         assert!(text.contains("youtube_transcript is experimental."));
     }
 
     #[test]
-    fn load_tool_descriptions_loads_seven_or_eight_and_validates_sections() {
+    fn load_tool_descriptions_loads_eight_or_nine_and_validates_sections() {
         let prompts_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/prompts"));
         let core = load_tool_descriptions(prompts_dir, false).unwrap();
-        assert_eq!(core.len(), 7);
+        assert_eq!(core.len(), 8);
         assert!(!core.contains_key("youtube_transcript"));
 
         let all = load_tool_descriptions(prompts_dir, true).unwrap();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         assert!(all.contains_key("youtube_transcript"));
 
         let missing = load_tool_descriptions(Path::new("/nonexistent-prompts-dir"), false);

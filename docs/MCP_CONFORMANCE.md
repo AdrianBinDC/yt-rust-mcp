@@ -7,8 +7,8 @@
 | Primitive / Extension | Status | Details |
 |---|---|---|
 | `server/discover` | **Supported** | Advertises `yt-rust-mcp` `Implementation` metadata, `capabilities`, `instructions`, and `ttlMs: 300000` / `cacheScope: "public"`. |
-| `tools` | **Supported** | 7 core tools (+ opt-in `youtube_transcript`), `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `outputSchema`, `structuredContent` + backwards-compatible `content[0].text`, and runtime descriptions from `prompts/tools/*.md`. |
-| `resources` | **Supported** | Strictly zero-quota local resources: `youtube://quota/status` (`ttlMs: 0`, `cacheScope: "private"`), `youtube://server/config` (sanitized, secret-free, `ttlMs: 300000`, `cacheScope: "public"`), and `skill://*` entries. |
+| `tools` | **Supported** | 8 core tools (+ opt-in `youtube_transcript`), `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `outputSchema`, `structuredContent` + backwards-compatible `content[0].text`, and runtime descriptions from `prompts/tools/*.md`. |
+| `resources` | **Supported** | Strictly zero-quota local resources: `youtube://quota/status` (`ttlMs: 0`, `cacheScope: "private"`), `youtube://diagnostics` (`ttlMs: 0`, `cacheScope: "private"`), `youtube://server/config` (sanitized, secret-free, `ttlMs: 300000`, `cacheScope: "public"`), and `skill://*` entries. |
 | `io.modelcontextprotocol/skills` (SEP-2640) | **Supported** | `directoryRead: true`. Serves `skills/` (`youtube-channel-monitor`, `youtube-video-research`, `youtube-quota-hygiene` + `references/quota-reference.md`) with `sha256:` manifests via `skills/list`, `skills/get`, `resources/directory/read`, and `resources/read`. |
 | `prompts` | **Supported** | 4 user-invocable workflows (`channel-digest`, `video-brief`, `playlist-audit`, `quota-check` embedding live `youtube://quota/status`) via `prompts/list` (`ttlMs: 300000`, `cacheScope: "public"`) and `prompts/get`. |
 | `completions` | **Supported** | Static, prefix-filtered suggestions for prompt arguments (`include_transcript`, `include_transcripts`, `lang`, `max_results`) via `completion/complete` (zero network calls). |
@@ -16,7 +16,7 @@
 ## SEP-2549 Cache Hints (`2026-07-28+`)
 
 - `server/discover`, `tools/list`, `resources/list`, `skills/list`, `prompts/list`, `skill://*`, and `youtube://server/config` emit `ttlMs: 300000` and `cacheScope: "public"`.
-- `youtube://quota/status` emits `ttlMs: 0` and `cacheScope: "private"`.
+- `youtube://quota/status` and `youtube://diagnostics` emit `ttlMs: 0` and `cacheScope: "private"`.
 - Legacy peers (`<= 2025-11-25`) automatically have `ttlMs`, `cacheScope`, and `resultType` stripped by `rmcp`.
 
 ## Streamable HTTP & SEP-2243 Transport Conformance

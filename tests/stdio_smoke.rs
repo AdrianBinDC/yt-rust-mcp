@@ -113,7 +113,7 @@ fn roundtrip_tools_list(enable_transcript: bool) -> (String, Vec<String>) {
         assert_eq!(ann["idempotentHint"], true, "{tool}");
         assert_eq!(
             ann["openWorldHint"],
-            name != "youtube_quota_status",
+            !matches!(name, "youtube_quota_status" | "youtube_diagnostics"),
             "{tool}"
         );
     }
@@ -147,13 +147,17 @@ fn starts_and_answers_initialize_and_tools_list() {
         !instructions.contains("youtube_transcript"),
         "{instructions}"
     );
-    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(names.len(), 8, "{names:?}");
     assert!(
         names.iter().any(|n| n == "youtube_channel_recent"),
         "{names:?}"
     );
     assert!(
         names.iter().any(|n| n == "youtube_quota_status"),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "youtube_diagnostics"),
         "{names:?}"
     );
     assert!(
@@ -178,13 +182,17 @@ fn enable_flag_registers_transcript_and_mentions_it() {
         "{instructions}"
     );
     assert!(instructions.contains("experimental"), "{instructions}");
-    assert_eq!(names.len(), 8, "{names:?}");
+    assert_eq!(names.len(), 9, "{names:?}");
     assert!(
         names.iter().any(|n| n == "youtube_channel_recent"),
         "{names:?}"
     );
     assert!(
         names.iter().any(|n| n == "youtube_quota_status"),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "youtube_diagnostics"),
         "{names:?}"
     );
     assert!(names.iter().any(|n| n == "youtube_transcript"), "{names:?}");
@@ -454,6 +462,7 @@ fn skills_and_local_resources_work_with_zero_quota_debit() {
         .collect();
     assert!(res_uris.contains(&"youtube://quota/status"));
     assert!(res_uris.contains(&"youtube://server/config"));
+    assert!(res_uris.contains(&"youtube://diagnostics"));
 
     let quota_res = &replies[&6]["result"];
     assert_eq!(quota_res["ttlMs"], 0);
@@ -633,6 +642,97 @@ fn user_config_override_in_cache_dir_updates_transcript_budget() {
     .unwrap();
     assert_eq!(cfg_body["transcript_budget"], 777);
     assert_eq!(cfg_body["user_config_loaded"], true);
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "server exited with {status}");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn diagnostics_tool_and_resource_work_zero_network_and_record_errors() {
+    let cache = std::env::temp_dir().join(format!("yt-smoke-diag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let mut child = bin()
+        .env("YT_RUST_MCP_CACHE_DIR", &cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                let _ = tx.send(v);
+            }
+        }
+    });
+
+    let meta_2026 = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    for msg in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"youtube_search","arguments":{"q":"rust","forMine":true}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"youtube_search","arguments":{"q":"rust","forMine":true}}}"#,
+    ] {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    stdin.flush().unwrap();
+
+    let mut replies = std::collections::HashMap::new();
+    while replies.len() < 3 {
+        let v = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("no reply from server");
+        if let Some(id) = v["id"].as_i64() {
+            replies.insert(id, v);
+        }
+    }
+
+    for msg in [
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"youtube_diagnostics","arguments":{}}}"#.to_string(),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{{"uri":"youtube://diagnostics",{meta_2026}}}}}"#
+        ),
+    ] {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    stdin.flush().unwrap();
+
+    while replies.len() < 5 {
+        let v = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("no reply from server");
+        if let Some(id) = v["id"].as_i64() {
+            replies.insert(id, v);
+        }
+    }
+
+    assert_eq!(replies[&2]["result"]["isError"], true);
+    assert_eq!(replies[&3]["result"]["isError"], true);
+
+    let diag_tool: serde_json::Value = serde_json::from_str(
+        replies[&4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(diag_tool["quota"]["counters"]["search"]["spent"], 0);
+    assert_eq!(diag_tool["errors"][0]["tool"], "youtube_search");
+    assert_eq!(diag_tool["errors"][0]["error_kind"], "auth_only_param");
+    assert_eq!(diag_tool["errors"][0]["count"], 2);
+    assert!(!diag_tool["recommendations"].as_array().unwrap().is_empty());
+
+    let diag_res = &replies[&5]["result"];
+    assert_eq!(diag_res["ttlMs"], 0);
+    assert_eq!(diag_res["cacheScope"], "private");
+    let diag_res_body: serde_json::Value =
+        serde_json::from_str(diag_res["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(diag_res_body["errors"][0]["count"], 2);
 
     drop(stdin);
     let status = child.wait().unwrap();

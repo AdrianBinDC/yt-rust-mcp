@@ -3,9 +3,11 @@ use crate::channel_recent::{
     execute_channel_recent, prepare_channel_recent, ChannelRecentArgs, ChannelRecentResult,
 };
 use crate::config::Config;
+use crate::diagnostics::DiagnosticsReport;
 use crate::error::ToolError;
 use crate::resources::{
-    local_resources, read_quota_status_resource, read_server_config_resource, QUOTA_STATUS_URI,
+    build_diagnostics_snapshot, local_resources, read_diagnostics_resource,
+    read_quota_status_resource, read_server_config_resource, DIAGNOSTICS_URI, QUOTA_STATUS_URI,
     SERVER_CONFIG_URI, STATIC_RESOURCE_TTL_MS,
 };
 use crate::store::{QuotaLimits, QuotaStatus, Store};
@@ -117,6 +119,7 @@ impl YoutubeServer {
     /// Blocking: SQLite and reqwest::blocking. Call only from spawn_blocking.
     fn run(&self, method: Method, args: Value) -> Result<Value, ToolError> {
         let request = prepare(method, &args, self.config.max_pages_hard_cap)?;
+        let bypass_cache = request.bypass_cache;
         let tz =
             TimeZone::get("America/Los_Angeles").map_err(|e| ToolError::Store(e.to_string()))?;
         let now_zoned = ZonedDateTime::now().with_time_zone(tz);
@@ -126,7 +129,7 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
-        execute(
+        let out = execute(
             &store,
             self.http.as_ref(),
             request,
@@ -136,7 +139,14 @@ impl YoutubeServer {
             now,
             &today,
             self.config.max_entries,
-        )
+        )?;
+        let _ = store.record_tool_call(
+            method.tool_name(),
+            out.get("cached").and_then(Value::as_bool),
+            bypass_cache,
+            out.to_string().len(),
+        );
+        Ok(out)
     }
 
     /// Blocking, like `run`: call only from spawn_blocking.
@@ -151,7 +161,7 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
-        execute_channel_recent(
+        let out = execute_channel_recent(
             &store,
             self.http.as_ref(),
             &request,
@@ -162,7 +172,20 @@ impl YoutubeServer {
             now,
             &today,
             self.config.max_entries,
-        )
+        )?;
+        let _ = store.record_tool_call(
+            "youtube_channel_recent",
+            out.get("cached").and_then(Value::as_bool),
+            request.bypass_cache,
+            out.to_string().len(),
+        );
+        Ok(out)
+    }
+
+    fn record_error(&self, tool: &'static str, kind: &'static str) {
+        if let Ok(store) = self.store.lock() {
+            let _ = store.record_tool_error(tool, kind);
+        }
     }
 
     async fn finish_channel_recent(
@@ -175,7 +198,10 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(tool_error_result("youtube_channel_recent", err)),
+            Err(err) => {
+                self.record_error("youtube_channel_recent", err.kind());
+                Ok(tool_error_result("youtube_channel_recent", err))
+            }
         }
     }
 
@@ -198,7 +224,7 @@ impl YoutubeServer {
         let http = self.transcript_http.as_ref().ok_or_else(|| {
             ToolError::Store("transcript tool is disabled (ENABLE_MCP_TRANSCRIPT)".into())
         })?;
-        transcript_execute(
+        let out = transcript_execute(
             &store,
             http.as_ref(),
             &prepared.video_id,
@@ -212,7 +238,14 @@ impl YoutubeServer {
             now,
             &today,
             self.config.max_entries,
-        )
+        )?;
+        let _ = store.record_tool_call(
+            "youtube_transcript",
+            out.get("cached").and_then(Value::as_bool),
+            prepared.bypass_cache,
+            out.to_string().len(),
+        );
+        Ok(out)
     }
 
     async fn finish_transcript(
@@ -225,7 +258,10 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(tool_error_result("youtube_transcript", err)),
+            Err(err) => {
+                self.record_error("youtube_transcript", err.kind());
+                Ok(tool_error_result("youtube_transcript", err))
+            }
         }
     }
 
@@ -274,7 +310,38 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(tool_error_result("youtube_quota_status", err)),
+            Err(err) => {
+                self.record_error("youtube_quota_status", err.kind());
+                Ok(tool_error_result("youtube_quota_status", err))
+            }
+        }
+    }
+
+    /// Blocking: read-only SQLite diagnostics & recommendations, zero network calls.
+    fn run_diagnostics(&self, args: DiagnosticsArgs) -> Result<Value, ToolError> {
+        prepare_diagnostics(&args)?;
+        let store = self
+            .store
+            .lock()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        let report = build_diagnostics_snapshot(&store, &self.config)?;
+        serde_json::to_value(report).map_err(|e| ToolError::Store(e.to_string()))
+    }
+
+    async fn finish_diagnostics(
+        &self,
+        args: DiagnosticsArgs,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let this = self.clone();
+        let outcome = tokio::task::spawn_blocking(move || this.run_diagnostics(args))
+            .await
+            .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
+        match outcome {
+            Ok(body) => Ok(CallToolResult::structured(body)),
+            Err(err) => {
+                self.record_error("youtube_diagnostics", err.kind());
+                Ok(tool_error_result("youtube_diagnostics", err))
+            }
         }
     }
 
@@ -287,7 +354,11 @@ impl YoutubeServer {
             .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
         match outcome {
             Ok(body) => Ok(CallToolResult::structured(body)),
-            Err(err) => Ok(tool_error_result(method.tool_name(), err)),
+            Err(err) => {
+                let tool = method.tool_name();
+                self.record_error(tool, err.kind());
+                Ok(tool_error_result(tool, err))
+            }
         }
     }
 }
@@ -557,6 +628,22 @@ fn prepare_quota_status(args: &QuotaStatusArgs) -> Result<(), ToolError> {
     Ok(())
 }
 
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct DiagnosticsArgs {
+    /// Any key not declared here. Hidden from the schema, kept so it can be refused.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    extra: Map<String, Value>,
+}
+
+fn prepare_diagnostics(args: &DiagnosticsArgs) -> Result<(), ToolError> {
+    check_auth_only(&args.extra)?;
+    if let Some(name) = args.extra.keys().next() {
+        return Err(ToolError::UnknownParam(name.clone()));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct PreparedTranscript {
     video_id: String,
@@ -734,6 +821,26 @@ impl YoutubeServer {
         Parameters(args): Parameters<QuotaStatusArgs>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         self.finish_quota_status(args).await
+    }
+
+    #[tool(
+        name = "youtube_diagnostics",
+        title = "YouTube Diagnostics & Optimization Advisor",
+        description = "Use to inspect local SQLite cache hit/miss rates, payload sizes, error counts, and actionable optimization recommendations. Do not use to fetch YouTube data. Quota: 0 (read-only local SQLite check, zero network calls).",
+        output_schema = schema_for_output::<DiagnosticsReport>(),
+        annotations(
+            title = "YouTube Diagnostics & Optimization Advisor",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn youtube_diagnostics(
+        &self,
+        Parameters(args): Parameters<DiagnosticsArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.finish_diagnostics(args).await
     }
 }
 
@@ -935,6 +1042,20 @@ impl ServerHandler for YoutubeServer {
                 .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
             return Ok(res.into());
         }
+        if request.uri == DIAGNOSTICS_URI {
+            let this = self.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let store = this
+                    .store
+                    .lock()
+                    .map_err(|e| ToolError::Store(e.to_string()))?;
+                read_diagnostics_resource(&store, &this.config)
+            })
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+            return Ok(res.into());
+        }
         Err(rmcp::ErrorData::resource_not_found(request.uri, None))
     }
 }
@@ -1120,6 +1241,19 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_refuses_auth_only_and_unknown_arguments() {
+        let args: DiagnosticsArgs =
+            serde_json::from_value(serde_json::json!({"mine": true})).unwrap();
+        let err = prepare_diagnostics(&args).unwrap_err();
+        assert!(matches!(err, ToolError::AuthOnlyParam(name) if name == "mine"));
+
+        let args: DiagnosticsArgs =
+            serde_json::from_value(serde_json::json!({"bogus": 1})).unwrap();
+        let err = prepare_diagnostics(&args).unwrap_err();
+        assert!(matches!(err, ToolError::UnknownParam(name) if name == "bogus"));
+    }
+
+    #[test]
     fn tool_error_result_sets_is_error_and_message() {
         let res = tool_error_result(
             "youtube_quota_status",
@@ -1146,7 +1280,7 @@ mod tests {
             }
         }
         let tools = router.list_all();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         for tool in tools {
             assert!(
                 tool.output_schema.is_some(),
@@ -1385,13 +1519,17 @@ mod tests {
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
-        assert_eq!(names.len(), 7, "{names:?}");
+        assert_eq!(names.len(), 8, "{names:?}");
         assert!(
             names.iter().any(|n| n == "youtube_channel_recent"),
             "{names:?}"
         );
         assert!(
             names.iter().any(|n| n == "youtube_quota_status"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "youtube_diagnostics"),
             "{names:?}"
         );
         assert!(!names.iter().any(|n| n == "youtube_transcript"));
@@ -1401,7 +1539,7 @@ mod tests {
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
-        assert_eq!(names.len(), 8, "{names:?}");
+        assert_eq!(names.len(), 9, "{names:?}");
         assert!(names.iter().any(|n| n == "youtube_transcript"), "{names:?}");
         assert!(
             names.iter().any(|n| n == "youtube_channel_recent"),
@@ -1475,7 +1613,7 @@ mod tests {
             + YoutubeServer::status_router()
             + YoutubeServer::transcript_router();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         for tool in tools {
             let title = tool
                 .title
@@ -1510,7 +1648,10 @@ mod tests {
                 "tool {} idempotent_hint",
                 tool.name
             );
-            let expected_open_world = tool.name != "youtube_quota_status";
+            let expected_open_world = !matches!(
+                tool.name.as_ref(),
+                "youtube_quota_status" | "youtube_diagnostics"
+            );
             assert_eq!(
                 ann.open_world_hint,
                 Some(expected_open_world),
