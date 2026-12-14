@@ -29,6 +29,10 @@ struct Cli {
     /// Use stdio transport (default; accepted for symmetry with --http).
     #[arg(long)]
     stdio: bool,
+
+    /// Disable legacy (<= 2025-11-25) session mode on Streamable HTTP.
+    #[arg(long)]
+    stateless: bool,
 }
 
 #[tokio::main]
@@ -47,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cli = Cli::parse();
-    let mode = resolve_transport(cli.http, cli.stdio, cli.bind);
+    let mode = resolve_transport(cli.http, cli.stdio, cli.bind, cli.stateless);
 
     let config_path = std::env::var_os("YT_RUST_MCP_CONFIG")
         .map(PathBuf::from)
@@ -65,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = YoutubeServer::new(config, store, http, transcript_http, instructions);
 
     match mode {
-        TransportMode::Http { bind } => run_http(&bind, server).await?,
+        TransportMode::Http(opts) => run_http(&opts, server).await?,
         TransportMode::Stdio => {
             let running = server.serve(rmcp::transport::stdio()).await?;
             running.waiting().await?;
