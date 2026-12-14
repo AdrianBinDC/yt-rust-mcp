@@ -3,6 +3,7 @@ pub mod channel_recent;
 pub mod config;
 pub mod error;
 pub mod http;
+pub mod mcp_prompts;
 pub mod prompts;
 pub mod resources;
 pub mod server;
