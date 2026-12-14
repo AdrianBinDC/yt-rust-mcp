@@ -120,6 +120,7 @@ impl YoutubeServer {
     fn run(&self, method: Method, args: Value) -> Result<Value, ToolError> {
         let request = prepare(method, &args, self.config.max_pages_hard_cap)?;
         let bypass_cache = request.bypass_cache;
+        let compact = request.compact;
         let tz =
             TimeZone::get("America/Los_Angeles").map_err(|e| ToolError::Store(e.to_string()))?;
         let now_zoned = ZonedDateTime::now().with_time_zone(tz);
@@ -140,12 +141,17 @@ impl YoutubeServer {
             &today,
             self.config.max_entries,
         )?;
-        let _ = store.record_tool_call(
-            method.tool_name(),
-            out.get("cached").and_then(Value::as_bool),
+        let cached = out.get("cached").and_then(Value::as_bool);
+        let response_bytes = out.to_string().len();
+        tracing::debug!(
+            tool = method.tool_name(),
+            cached = ?cached,
             bypass_cache,
-            out.to_string().len(),
+            compact,
+            response_bytes,
+            "tool call"
         );
+        let _ = store.record_tool_call(method.tool_name(), cached, bypass_cache, response_bytes);
         Ok(out)
     }
 
@@ -173,11 +179,22 @@ impl YoutubeServer {
             &today,
             self.config.max_entries,
         )?;
+        let cached = out.get("cached").and_then(Value::as_bool);
+        let response_bytes = out.to_string().len();
+        tracing::debug!(
+            tool = "youtube_channel_recent",
+            cached = ?cached,
+            bypass_cache = request.bypass_cache,
+            include_video_details = request.include_video_details,
+            include_description = request.include_description,
+            response_bytes,
+            "tool call"
+        );
         let _ = store.record_tool_call(
             "youtube_channel_recent",
-            out.get("cached").and_then(Value::as_bool),
+            cached,
             request.bypass_cache,
-            out.to_string().len(),
+            response_bytes,
         );
         Ok(out)
     }
@@ -239,11 +256,20 @@ impl YoutubeServer {
             &today,
             self.config.max_entries,
         )?;
+        let cached = out.get("cached").and_then(Value::as_bool);
+        let response_bytes = out.to_string().len();
+        tracing::debug!(
+            tool = "youtube_transcript",
+            cached = ?cached,
+            bypass_cache = prepared.bypass_cache,
+            response_bytes,
+            "tool call"
+        );
         let _ = store.record_tool_call(
             "youtube_transcript",
-            out.get("cached").and_then(Value::as_bool),
+            cached,
             prepared.bypass_cache,
-            out.to_string().len(),
+            response_bytes,
         );
         Ok(out)
     }
@@ -433,7 +459,7 @@ struct SearchArgs {
     /// Page token from a previous response's `nextPageToken`.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_token: Option<String>,
-    /// Results per page (1-50, default 10).
+    /// Results per page (1-50, default 25).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
     /// Maximum pages to fetch and merge in one call (1-5, default 1).
@@ -493,7 +519,7 @@ struct ChannelsArgs {
     /// BCP-47 language code for localized metadata (e.g. `en`).
     #[serde(skip_serializing_if = "Option::is_none")]
     hl: Option<String>,
-    /// Results per page (1-50, default 10).
+    /// Results per page (1-50, default 25).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
     /// Maximum pages to fetch and merge in one call (1-5, default 1).
@@ -529,7 +555,7 @@ struct PlaylistsArgs {
     /// BCP-47 language code for localized metadata (e.g. `en`).
     #[serde(skip_serializing_if = "Option::is_none")]
     hl: Option<String>,
-    /// Results per page (1-50, default 10).
+    /// Results per page (1-50, default 25).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
     /// Maximum pages to fetch and merge in one call (1-5, default 1).
@@ -562,7 +588,7 @@ struct PlaylistItemsArgs {
     /// Comma-separated resource parts (default `snippet,contentDetails`; valid public parts: `id`, `snippet`, `contentDetails`, `status`).
     #[serde(skip_serializing_if = "Option::is_none")]
     part: Option<String>,
-    /// Results per page (1-50, default 10).
+    /// Results per page (1-50, default 25).
     #[serde(skip_serializing_if = "Option::is_none")]
     max_results: Option<u32>,
     /// Maximum pages to fetch and merge in one call (1-5, default 1).

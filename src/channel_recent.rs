@@ -236,12 +236,10 @@ pub fn execute_channel_recent(
     let channel_args = match &request.selector {
         ChannelSelector::Id(id) => json!({
             "id": id,
-            "part": "contentDetails,snippet",
             "bypass_cache": request.bypass_cache,
         }),
         ChannelSelector::Handle(handle) => json!({
             "for_handle": handle,
-            "part": "contentDetails,snippet",
             "bypass_cache": request.bypass_cache,
         }),
     };
@@ -402,7 +400,7 @@ pub fn execute_channel_recent(
             .collect();
         let vid_args = json!({
             "id": unique_ids.join(","),
-            "part": "contentDetails,snippet,statistics",
+            "part": "contentDetails,statistics",
             "bypass_cache": request.bypass_cache,
         });
         let vid_req = prepare(Method::Videos, &vid_args, max_pages_hard_cap)?;
@@ -1414,5 +1412,132 @@ mod tests {
         assert!(text2.contains("403"));
         assert!(!text2.contains("AIza"));
         assert_eq!(http2.hit_methods(), vec!["youtube.channels.list"]);
+    }
+
+    #[test]
+    fn channel_recent_shares_channel_cache_with_channels_list() {
+        // Case 1: youtube_channels_list (default part) warms cache for youtube_channel_recent.
+        let store1 = temp_store();
+        let http1 = FakeYoutube::ok();
+        let ch_req = prepare(Method::Channels, &json!({"id": "UC_example_1"}), 5).unwrap();
+        let ch_resp = execute(
+            &store1,
+            &http1,
+            ch_req,
+            &ttl(),
+            100,
+            10_000,
+            1_000,
+            "2026-03-16",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(ch_resp["cached"], false);
+        assert_eq!(http1.hit_methods(), vec!["youtube.channels.list"]);
+
+        let recent_req = prepare_channel_recent(&parse_args(json!({
+            "channel_id": "UC_example_1",
+            "max_results": 2
+        })))
+        .unwrap();
+        let recent_resp = execute_channel_recent(
+            &store1,
+            &http1,
+            &recent_req,
+            &ttl(),
+            100,
+            10_000,
+            5,
+            1_001,
+            "2026-03-16",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(recent_resp["cached"], false); // playlistItems.list still missed
+        assert_eq!(
+            http1.hit_methods(),
+            vec!["youtube.channels.list", "youtube.playlistItems.list"]
+        );
+
+        // Case 2: youtube_channel_recent warms cache for youtube_channels_list (default part).
+        let store2 = temp_store();
+        let http2 = FakeYoutube::ok();
+        let _ = execute_channel_recent(
+            &store2,
+            &http2,
+            &recent_req,
+            &ttl(),
+            100,
+            10_000,
+            5,
+            1_000,
+            "2026-03-16",
+            10_000,
+        )
+        .unwrap();
+        let ch_req2 = prepare(Method::Channels, &json!({"id": "UC_example_1"}), 5).unwrap();
+        let ch_resp2 = execute(
+            &store2,
+            &http2,
+            ch_req2,
+            &ttl(),
+            100,
+            10_000,
+            1_001,
+            "2026-03-16",
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(ch_resp2["cached"], true);
+        assert_eq!(
+            http2.hit_methods(),
+            vec!["youtube.channels.list", "youtube.playlistItems.list"]
+        );
+    }
+
+    #[test]
+    fn channel_recent_uses_aligned_parts_for_channels_and_videos() {
+        let store = temp_store();
+        let http = FakeYoutube::ok();
+        let req = prepare_channel_recent(&parse_args(json!({
+            "for_handle": "@exampleEng",
+            "max_results": 2,
+            "include_video_details": true
+        })))
+        .unwrap();
+        let _ = execute_channel_recent(
+            &store,
+            &http,
+            &req,
+            &ttl(),
+            100,
+            10_000,
+            5,
+            1_000,
+            "2026-03-16",
+            10_000,
+        )
+        .unwrap();
+
+        let hits = http.hits.lock().unwrap();
+        let ch_query = hits
+            .iter()
+            .find(|(m, _)| *m == Method::Channels)
+            .map(|(_, q)| q)
+            .expect("channels.list call recorded");
+        assert_eq!(
+            ch_query.get("part").map(String::as_str),
+            Some("contentDetails,snippet,statistics")
+        );
+
+        let vid_query = hits
+            .iter()
+            .find(|(m, _)| *m == Method::Videos)
+            .map(|(_, q)| q)
+            .expect("videos.list call recorded");
+        assert_eq!(
+            vid_query.get("part").map(String::as_str),
+            Some("contentDetails,statistics")
+        );
     }
 }
