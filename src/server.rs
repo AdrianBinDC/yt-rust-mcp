@@ -15,14 +15,18 @@ use crate::youtube::{prepare, Method, ReqwestYoutube};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use rmcp::handler::server::common::schema_for_output;
+use rmcp::handler::server::prompt::PromptContext;
+use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, ContentBlock, DiscoverResult, GetSkillRequestParams,
-    GetSkillResult, Implementation, ListResourcesResult, ListSkillsResult, ListToolsResult,
-    PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
-    ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig,
+    CacheScope, CallToolResult, CompleteRequestParams, CompleteResult, CompletionInfo,
+    ContentBlock, DiscoverResult, GetPromptRequestParams, GetPromptResponse, GetSkillRequestParams,
+    GetSkillResult, Implementation, ListPromptsResult, ListResourcesResult, ListSkillsResult,
+    ListToolsResult, PaginatedRequestParams, ReadResourceDirectoryRequestParams,
+    ReadResourceDirectoryResult, ReadResourceRequestParams, ReadResourceResponse, Reference,
+    ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler};
@@ -52,6 +56,7 @@ pub struct YoutubeServer {
     transcript_http: Option<std::sync::Arc<ReqwestTranscript>>,
     instructions: String,
     tool_router: ToolRouter<Self>,
+    prompt_router: PromptRouter<Self>,
     skills: Option<Arc<SkillCatalog>>,
 }
 
@@ -74,8 +79,17 @@ impl YoutubeServer {
             transcript_http: transcript_http.map(std::sync::Arc::new),
             instructions,
             tool_router,
+            prompt_router: crate::mcp_prompts::build_prompt_router(),
             skills: None,
         }
+    }
+
+    pub(crate) fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub(crate) fn store(&self) -> &Arc<Mutex<Store>> {
+        &self.store
     }
 
     /// Attach a loaded `SkillCatalog` for SEP-2640 `skills/*` and `skill://*` resources.
@@ -714,6 +728,8 @@ impl ServerHandler for YoutubeServer {
                 .enable_tools()
                 .enable_resources()
                 .enable_skills_with_directory_read()
+                .enable_prompts()
+                .enable_completions()
                 .build(),
         )
         .with_server_info(server_info)
@@ -741,6 +757,45 @@ impl ServerHandler for YoutubeServer {
         Ok(ListToolsResult::with_all_items(self.tool_router.list_all())
             .with_ttl_ms(STATIC_CATALOG_TTL_MS)
             .with_cache_scope(CacheScope::Public))
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, rmcp::ErrorData> {
+        Ok(
+            ListPromptsResult::with_all_items(self.prompt_router.list_all())
+                .with_ttl_ms(STATIC_CATALOG_TTL_MS)
+                .with_cache_scope(CacheScope::Public),
+        )
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, rmcp::ErrorData> {
+        let prompt_context = PromptContext::new(self, request.name, request.arguments, context);
+        self.prompt_router.get_prompt(prompt_context).await
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, rmcp::ErrorData> {
+        let values = match &request.r#ref {
+            Reference::Prompt(prompt_ref) => crate::mcp_prompts::complete_prompt_arg(
+                &prompt_ref.name,
+                &request.argument.name,
+                &request.argument.value,
+            ),
+            _ => Vec::new(),
+        };
+        let info = CompletionInfo::with_all_values(values)
+            .map_err(|e| rmcp::ErrorData::internal_error(e, None))?;
+        Ok(CompleteResult::new(info))
     }
 
     async fn list_skills(

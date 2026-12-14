@@ -463,3 +463,90 @@ fn skills_and_local_resources_work_with_zero_quota_debit() {
     assert!(status.success(), "server exited with {status}");
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+#[test]
+fn prompts_and_completions_work_with_zero_network() {
+    let cache = std::env::temp_dir().join(format!("yt-smoke-prompts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let mut child = bin()
+        .env("YT_RUST_MCP_CACHE_DIR", &cache)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+
+    let (tx, rx) = mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                let _ = tx.send(v);
+            }
+        }
+    });
+
+    let meta_2026 = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let msgs = [
+        format!(r#"{{"jsonrpc":"2.0","id":1,"method":"prompts/list","params":{{{meta_2026}}}}}"#),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{{"name":"channel-digest","arguments":{{"channel":"@aiDotEngineer"}},{meta_2026}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{{"name":"quota-check",{meta_2026}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{{"name":"missing-prompt",{meta_2026}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"completion/complete","params":{{"ref":{{"type":"ref/prompt","name":"video-brief"}},"argument":{{"name":"lang","value":"e"}},{meta_2026}}}}}"#
+        ),
+    ];
+    for msg in msgs {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    stdin.flush().unwrap();
+
+    let mut replies = std::collections::HashMap::new();
+    while replies.len() < 5 {
+        let v = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("no reply from server");
+        if let Some(id) = v["id"].as_i64() {
+            replies.insert(id, v);
+        }
+    }
+
+    let prompts = replies[&1]["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 4, "{prompts:?}");
+    assert_eq!(replies[&1]["result"]["ttlMs"], 300_000);
+    assert_eq!(replies[&1]["result"]["cacheScope"], "public");
+
+    let digest_msgs = replies[&2]["result"]["messages"].as_array().unwrap();
+    assert_eq!(digest_msgs.len(), 1);
+    assert!(digest_msgs[0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("for_handle: \"@aiDotEngineer\""));
+
+    let qc_msgs = replies[&3]["result"]["messages"].as_array().unwrap();
+    assert_eq!(qc_msgs.len(), 2);
+    assert_eq!(qc_msgs[0]["content"]["type"], "resource");
+    assert_eq!(
+        qc_msgs[0]["content"]["resource"]["uri"],
+        "youtube://quota/status"
+    );
+
+    assert!(replies[&4].get("error").is_some(), "{}", replies[&4]);
+
+    let comp = &replies[&5]["result"]["completion"];
+    assert_eq!(comp["values"], serde_json::json!(["en", "es"]));
+    assert_eq!(comp["total"], 2);
+    assert_eq!(comp["hasMore"], false);
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "server exited with {status}");
+    let _ = std::fs::remove_dir_all(&cache);
+}
