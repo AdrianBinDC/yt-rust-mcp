@@ -7,8 +7,9 @@ Guide for AI coding agents helping users set up, run, use, or contribute to `yt-
 `yt-rust-mcp` is a lean, **read-only** Rust MCP server for public YouTube Data API v3 metadata plus an opt-in experimental transcript fetcher. It uses a single local SQLite database for cache-first responses and daily Pacific Time (`America/Los_Angeles`) quota counters.
 
 - **Read-only, public data, API key only** — no OAuth, uploads, comments, subscriptions, live chat, or video downloads.
-- **Transports:** stdio (default) and Streamable HTTP (`--http --bind 127.0.0.1:8087`, endpoint `/mcp`, health check `/health`).
-- **Source-of-truth docs:** [`docs/SCOPE.md`](./docs/SCOPE.md), [`docs/SETUP.md`](./docs/SETUP.md), [`docs/QUOTA.md`](./docs/QUOTA.md), and [`docs/TESTING.md`](./docs/TESTING.md).
+- **Transports:** stdio (default) and Streamable HTTP (`--http --bind 127.0.0.1:8087`, endpoint `/mcp`, health check `/health`, optional `--stateless` / `YT_RUST_MCP_STATELESS`, `YT_RUST_MCP_ALLOWED_HOSTS`, `YT_RUST_MCP_ALLOWED_ORIGINS`).
+- **MCP `2026-07-28` surface:** Tools (with `ToolAnnotations`, `outputSchema`, `structuredContent`, runtime `prompts/tools/*.md`), zero-quota local Resources (`youtube://quota/status`, `youtube://server/config`), SEP-2640 Skills (`skills/`, `YT_RUST_MCP_SKILLS`), Prompts (`channel-digest`, `video-brief`, `playlist-audit`, `quota-check`), and Completions.
+- **Source-of-truth docs:** [`docs/SCOPE.md`](./docs/SCOPE.md), [`docs/SETUP.md`](./docs/SETUP.md), [`docs/QUOTA.md`](./docs/QUOTA.md), [`docs/TESTING.md`](./docs/TESTING.md), and [`docs/MCP_CONFORMANCE.md`](./docs/MCP_CONFORMANCE.md).
 
 ## Available tools
 

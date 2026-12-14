@@ -28,6 +28,8 @@ The v1 tools are the catalog methods with `"v1_status": "in_scope"`. Entries mar
 
 Transport: **stdio** (default, harness/dev) and **Streamable HTTP** (`/mcp` + `/health`) for a long-lived shared server (Cursor + Hermes on one container).
 
+MCP `2026-07-28` primitives: **Tools** (with `ToolAnnotations`, `outputSchema`, `structuredContent`, and runtime `prompts/tools/*.md` descriptions), **Resources** (strictly zero-quota local `youtube://quota/status`, `youtube://server/config`, and `skill://*`), **Skills** (SEP-2640 from `skills/`), **Prompts** (`channel-digest`, `video-brief`, `playlist-audit`, `quota-check`), and **Completions**. See [`MCP_CONFORMANCE.md`](./MCP_CONFORMANCE.md) for supported features and explicit non-goals.
+
 ## Explicitly out of scope (v1)
 
 State this in server instructions and tool descriptions so agents do not attempt it:

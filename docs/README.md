@@ -12,5 +12,6 @@ Product overview lives in the root [`README.md`](../README.md). This folder is t
 2. [`SCOPE.md`](./SCOPE.md) — hard product rails (what v0.3.0 includes and what it refuses)
 3. [`TESTING.md`](./TESTING.md) — unit tests + fixtures only; never live endpoints
 4. [`QUOTA.md`](./QUOTA.md) — local counters for Data API and transcript
-5. [`v1-methods.catalog.json`](./v1-methods.catalog.json) — v1 tools are methods with `"v1_status": "in_scope"` (deferred methods stay in the file as reference)
-6. [`youtube-v3-discovery.v1-readonly.json`](./youtube-v3-discovery.v1-readonly.json) — trimmed Discovery doc for those methods + schemas
+5. [`MCP_CONFORMANCE.md`](./MCP_CONFORMANCE.md) — MCP `2026-07-28` conformance matrix, cache hints, HTTP hardening, and explicit non-goals
+6. [`v1-methods.catalog.json`](./v1-methods.catalog.json) — v1 tools are methods with `"v1_status": "in_scope"` (deferred methods stay in the file as reference)
+7. [`youtube-v3-discovery.v1-readonly.json`](./youtube-v3-discovery.v1-readonly.json) — trimmed Discovery doc for those methods + schemas

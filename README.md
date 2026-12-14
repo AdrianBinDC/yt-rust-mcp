@@ -22,7 +22,8 @@ Optional experimental transcript fetch is available (off by default).
 
 ## ⚙️ How it behaves
 
-- Speaks MCP over stdio, or optional HTTP, so assistants can call YouTube tools.
+- Speaks MCP `2026-07-28` (plus legacy `<= 2025-11-25`) over stdio or Streamable HTTP (`/mcp` + `/health`).
+- Exposes read-only tools (with `ToolAnnotations`, `outputSchema`, and `structuredContent`), zero-quota local resources, SEP-2640 Skills (`skills/`), user-invocable Prompts, and static Completions.
 - Cache-first SQLite store; local daily quota counters before live API calls.
 - Tests use fixtures only — `cargo test` never hits YouTube.
 - Refuses writes and anything that needs OAuth or private data.
@@ -33,6 +34,7 @@ Follow [`docs/SETUP.md`](./docs/SETUP.md) (clone → API key → Cursor or anoth
 
 ## 📚 Docs
 
+- [`docs/MCP_CONFORMANCE.md`](./docs/MCP_CONFORMANCE.md) — MCP `2026-07-28` conformance matrix & non-goals
 - [`docs/SCOPE.md`](./docs/SCOPE.md) — what v0.3.0 includes and what it refuses
 - [`docs/TESTING.md`](./docs/TESTING.md) — unit tests and fixtures-only policy
 - [`docs/QUOTA.md`](./docs/QUOTA.md) — local counters for Data API and transcript

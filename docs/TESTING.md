@@ -49,7 +49,7 @@ Names mirror the API method and the outcome. Bodies are synthetic.
 | Channel recent | `for_handle` and `channel_id` resolution, optional batched `videos.list` enrichment, early `published_after` cutoff without fetching page 2, SQLite cache hit + `bypass_cache`, mid-chain quota exhaustion, empty uploads, unknown channel, missing uploads playlist, and Google error mapping |
 | Quota ledger | debit stops at the budget, resets on a new day, `search` does not change `non_search`, and `youtube_quota_status` reports fresh/partial/exhausted/rolled-over counters and cache occupancy with zero HTTP calls or debit |
 | Errors | `quotaExceeded` JSON maps to status and reason; the message does not contain an API key |
-| Tools | refusal still happens after the MCP JSON path; prompt files name the read-only rules |
-| Process | default log filter is `warn`; stdio answers initialize, `tools/list`, and `youtube_quota_status` without calling YouTube; HTTP smoke hits `/health` and initialize on a local bind |
+| Tools | refusal still happens after the MCP JSON path; `outputSchema` and documented `inputSchema` properties on all tools; `structuredContent` + text output; runtime `prompts/tools/*.md` validation |
+| Process | default log filter is `warn`; stdio and HTTP smoke cover `2026-07-28` `server/discover`, SEP-2549 cache hints, SEP-2243 headers (`-32020` mismatch), Origin/Host validation, Skills, Resources, Prompts, Completions, and legacy `<= 2025-11-25` compatibility without calling YouTube |
 
 Manual smoke against a real key is **allowed for a human**, outside the test suite (a `cargo run` check). It is **not** a unit test.

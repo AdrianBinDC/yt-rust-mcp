@@ -135,7 +135,13 @@ Set `YOUTUBE_API_KEY` (`.env` or the environment). Optional:
 | `YOUTUBE_TRANSCRIPT_BUDGET` | 200 | Daily live transcript fetch budget (raise for heavy digests; cached repeats cost 0) |
 | `YT_RUST_MCP_CACHE_DIR` | OS cache dir | Where the SQLite cache and quota counters live |
 | `YT_RUST_MCP_CONFIG` | `config/default.toml` | Config file. Startup fails if unreadable |
-| `YT_RUST_MCP_PROMPTS` | `prompts` | Directory holding `server.yaml`. Startup fails if missing |
+| `YT_RUST_MCP_PROMPTS` | `prompts` | Directory holding `server.yaml` and `tools/*.md`. Startup fails if missing |
+| `YT_RUST_MCP_SKILLS` | `skills` | Directory holding SEP-2640 `SKILL.md` bundles. Startup fails if unreadable |
+| `YT_RUST_MCP_HTTP` | off | Set `1`/`true` to enable Streamable HTTP when `--http` is omitted |
+| `YT_RUST_MCP_BIND` | `127.0.0.1:8087` | Bind address for Streamable HTTP |
+| `YT_RUST_MCP_STATELESS` | off | Set `1`/`true` (or `--stateless`) to disable legacy (`<= 2025-11-25`) HTTP sessions |
+| `YT_RUST_MCP_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Comma-separated `Host` header allowlist override for HTTP |
+| `YT_RUST_MCP_ALLOWED_ORIGINS` | empty | Comma-separated browser `Origin` allowlist (empty rejects all browser `Origin`s with `403`) |
 | `ENABLE_MCP_TRANSCRIPT` | off | Set `1`/`true` to register experimental `youtube_transcript` |
 | `DEFAULT_TRANSCRIPT_LANGUAGE` | unset | Prefer this caption language when the tool omits `lang` |
 | `RUST_LOG` | `warn` | Opt-in debug: `yt_rust_mcp=debug` (stderr; no secrets/bodies) |
