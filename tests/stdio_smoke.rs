@@ -72,10 +72,21 @@ fn roundtrip_tools_list(enable_transcript: bool) -> (String, Vec<String>) {
             _ => {}
         }
     }
-    let instructions = init.unwrap()["result"]["instructions"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let init = init.unwrap();
+    let server_info = &init["result"]["serverInfo"];
+    assert_eq!(server_info["name"], "yt-rust-mcp", "{init}");
+    assert_eq!(server_info["version"], env!("CARGO_PKG_VERSION"), "{init}");
+    assert_eq!(server_info["title"], "YouTube Read-Only MCP", "{init}");
+    assert_eq!(
+        server_info["description"],
+        env!("CARGO_PKG_DESCRIPTION"),
+        "{init}"
+    );
+    assert_eq!(
+        server_info["websiteUrl"], "https://github.com/AdrianBinDC/yt-rust-mcp",
+        "{init}"
+    );
+    let instructions = init["result"]["instructions"].as_str().unwrap().to_string();
     let tools = tools.unwrap();
     let names: Vec<String> = tools["result"]["tools"]
         .as_array()
