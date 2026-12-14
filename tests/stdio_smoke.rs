@@ -88,9 +88,25 @@ fn roundtrip_tools_list(enable_transcript: bool) -> (String, Vec<String>) {
     );
     let instructions = init["result"]["instructions"].as_str().unwrap().to_string();
     let tools = tools.unwrap();
-    let names: Vec<String> = tools["result"]["tools"]
-        .as_array()
-        .unwrap()
+    let tool_list = tools["result"]["tools"].as_array().unwrap();
+    for tool in tool_list {
+        let name = tool["name"].as_str().unwrap();
+        let title = tool["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| panic!("tool {name} missing title: {tool}"));
+        let ann = &tool["annotations"];
+        assert_eq!(ann["title"], title, "{tool}");
+        assert_eq!(ann["readOnlyHint"], true, "{tool}");
+        assert_eq!(ann["destructiveHint"], false, "{tool}");
+        assert_eq!(ann["idempotentHint"], true, "{tool}");
+        assert_eq!(
+            ann["openWorldHint"],
+            name != "youtube_quota_status",
+            "{tool}"
+        );
+    }
+    let names: Vec<String> = tool_list
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
