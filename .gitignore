@@ -1,5 +1,6 @@
 # Local-only agent overrides (not for the public repo)
 AGENTS.local.md
+config/local.toml
 
 # Secrets
 .env

@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+const DEFAULT_CONFIG_TOML: &str = include_str!("../config/default.toml");
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("read config: {0}")]
@@ -33,6 +35,8 @@ pub enum ConfigError {
     BadInt { name: &'static str, value: String },
     #[error("invalid ttl_seconds.{field}: {value} (must be > 0)")]
     InvalidTtl { field: &'static str, value: i64 },
+    #[error("invalid {field}: {value} (must be >= 0)")]
+    InvalidBudget { field: &'static str, value: i64 },
 }
 
 /// Cache freshness windows in seconds (configured in `config/default.toml`; all must be `> 0`).
@@ -82,6 +86,8 @@ pub struct Config {
     pub enable_transcript: bool,
     /// When the tool omits `lang`, prefer this caption language (e.g. `en`).
     pub transcript_default_lang: Option<String>,
+    /// True when a layered user override TOML file was applied on top of base config.
+    pub user_config_loaded: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +100,92 @@ struct FileConfig {
     sqlite_page_cache_kib: i64,
     cache_dir: Option<PathBuf>,
     ttl_seconds: TtlSeconds,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartialTtlSeconds {
+    search: Option<i64>,
+    videos: Option<i64>,
+    channels: Option<i64>,
+    playlists: Option<i64>,
+    playlist_items: Option<i64>,
+    transcript: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartialConfig {
+    search_budget: Option<i64>,
+    non_search_budget: Option<i64>,
+    transcript_budget: Option<i64>,
+    max_entries: Option<i64>,
+    max_pages_hard_cap: Option<u32>,
+    sqlite_page_cache_kib: Option<i64>,
+    cache_dir: Option<PathBuf>,
+    ttl_seconds: Option<PartialTtlSeconds>,
+}
+
+impl FileConfig {
+    fn apply(&mut self, patch: PartialConfig) {
+        if let Some(v) = patch.search_budget {
+            self.search_budget = v;
+        }
+        if let Some(v) = patch.non_search_budget {
+            self.non_search_budget = v;
+        }
+        if let Some(v) = patch.transcript_budget {
+            self.transcript_budget = v;
+        }
+        if let Some(v) = patch.max_entries {
+            self.max_entries = v;
+        }
+        if let Some(v) = patch.max_pages_hard_cap {
+            self.max_pages_hard_cap = v;
+        }
+        if let Some(v) = patch.sqlite_page_cache_kib {
+            self.sqlite_page_cache_kib = v;
+        }
+        if let Some(v) = patch.cache_dir {
+            self.cache_dir = Some(v);
+        }
+        if let Some(ttl) = patch.ttl_seconds {
+            if let Some(v) = ttl.search {
+                self.ttl_seconds.search = v;
+            }
+            if let Some(v) = ttl.videos {
+                self.ttl_seconds.videos = v;
+            }
+            if let Some(v) = ttl.channels {
+                self.ttl_seconds.channels = v;
+            }
+            if let Some(v) = ttl.playlists {
+                self.ttl_seconds.playlists = v;
+            }
+            if let Some(v) = ttl.playlist_items {
+                self.ttl_seconds.playlist_items = v;
+            }
+            if let Some(v) = ttl.transcript {
+                self.ttl_seconds.transcript = v;
+            }
+        }
+    }
+}
+
+fn resolve_cache_dir(file_cache_dir: Option<PathBuf>) -> PathBuf {
+    std::env::var_os("YT_RUST_MCP_CACHE_DIR")
+        .map(PathBuf::from)
+        .or(file_cache_dir)
+        .or_else(|| dirs::cache_dir().map(|d| d.join("yt-rust-mcp")))
+        .unwrap_or_else(|| PathBuf::from("yt-rust-mcp-cache"))
+}
+
+fn load_base_merged(base_path: &Path) -> Result<FileConfig, ConfigError> {
+    let mut base: FileConfig = toml::from_str(DEFAULT_CONFIG_TOML)?;
+    let text = std::fs::read_to_string(base_path)?;
+    let patch: PartialConfig = toml::from_str(&text)?;
+    base.apply(patch);
+    Ok(base)
 }
 
 impl Config {
@@ -112,17 +204,39 @@ impl Config {
     }
 
     pub fn load(config_path: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(config_path)?;
-        let file: FileConfig = toml::from_str(&text)?;
+        Self::load_with_override(config_path, None)
+    }
+
+    /// Load `config_path` overlaid onto compiled-in defaults, optionally applying a
+    /// partial `user_override` TOML file, then env overrides.
+    pub fn load_with_override(
+        config_path: &Path,
+        user_override: Option<&Path>,
+    ) -> Result<Self, ConfigError> {
+        let mut file = load_base_merged(config_path)?;
+        let user_config_loaded = match user_override {
+            Some(path) => {
+                let text = std::fs::read_to_string(path)?;
+                let patch: PartialConfig = toml::from_str(&text)?;
+                file.apply(patch);
+                true
+            }
+            None => false,
+        };
         file.ttl_seconds.validate()?;
         let search_budget = env_i64("YOUTUBE_SEARCH_BUDGET", file.search_budget)?;
         let non_search_budget = env_i64("YOUTUBE_NON_SEARCH_BUDGET", file.non_search_budget)?;
         let transcript_budget = env_i64("YOUTUBE_TRANSCRIPT_BUDGET", file.transcript_budget)?;
-        let cache_dir = std::env::var_os("YT_RUST_MCP_CACHE_DIR")
-            .map(PathBuf::from)
-            .or(file.cache_dir)
-            .or_else(|| dirs::cache_dir().map(|d| d.join("yt-rust-mcp")))
-            .unwrap_or_else(|| PathBuf::from("yt-rust-mcp-cache"));
+        for (field, value) in [
+            ("search_budget", search_budget),
+            ("non_search_budget", non_search_budget),
+            ("transcript_budget", transcript_budget),
+        ] {
+            if value < 0 {
+                return Err(ConfigError::InvalidBudget { field, value });
+            }
+        }
+        let cache_dir = resolve_cache_dir(file.cache_dir);
         let prompts_dir = std::env::var_os("YT_RUST_MCP_PROMPTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("prompts"));
@@ -143,7 +257,49 @@ impl Config {
             skills_dir,
             enable_transcript: env_flag("ENABLE_MCP_TRANSCRIPT"),
             transcript_default_lang: env_trimmed("DEFAULT_TRANSCRIPT_LANGUAGE"),
+            user_config_loaded,
         })
+    }
+
+    /// Load base config plus an explicit (`YT_RUST_MCP_USER_CONFIG`) or auto-discovered
+    /// partial user override (`<cache_dir>/config.toml`, XDG config, or `<base_dir>/local.toml`).
+    pub fn load_layered(base_path: &Path) -> Result<Self, ConfigError> {
+        let base = load_base_merged(base_path)?;
+        let provisional_cache_dir = resolve_cache_dir(base.cache_dir);
+
+        let explicit = std::env::var_os("YT_RUST_MCP_USER_CONFIG")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty());
+
+        let override_path = if let Some(path) = explicit {
+            Some(path)
+        } else {
+            let base_canon = std::fs::canonicalize(base_path).ok();
+            let mut candidates = vec![provisional_cache_dir.join("config.toml")];
+            if let Some(dir) = dirs::config_dir() {
+                candidates.push(dir.join("yt-rust-mcp").join("config.toml"));
+            }
+            if let Some(parent) = base_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                candidates.push(parent.join("local.toml"));
+            }
+            candidates.into_iter().find(|candidate| {
+                if !candidate.is_file() {
+                    return false;
+                }
+                match (&base_canon, std::fs::canonicalize(candidate).ok()) {
+                    (Some(b), Some(c)) => b != &c,
+                    _ => true,
+                }
+            })
+        };
+
+        let cfg = Self::load_with_override(base_path, override_path.as_deref())?;
+        tracing::debug!(
+            user_config_loaded = cfg.user_config_loaded,
+            transcript_budget = cfg.transcript_budget,
+            "config loaded"
+        );
+        Ok(cfg)
     }
 }
 
@@ -364,5 +520,118 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn partial_override_merges_single_budget_and_single_ttl_over_defaults() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let default_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml"));
+        let (dir, override_path) = write_temp_config(
+            "partial-override",
+            "transcript_budget = 1000\n[ttl_seconds]\nsearch = 7200\n",
+        );
+        std::env::remove_var("YOUTUBE_TRANSCRIPT_BUDGET");
+        let cfg = Config::load_with_override(default_path, Some(&override_path)).unwrap();
+        assert!(cfg.user_config_loaded);
+        assert_eq!(cfg.transcript_budget, 1000);
+        assert_eq!(cfg.search_budget, 100);
+        assert_eq!(cfg.non_search_budget, 10_000);
+        assert_eq!(cfg.ttl_seconds.search, 7200);
+        assert_eq!(cfg.ttl_seconds.transcript, 2_592_000);
+        assert_eq!(cfg.ttl_seconds.videos, 86_400);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_field_in_override_is_rejected() {
+        let default_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml"));
+        let (dir, override_path) = write_temp_config("unknown-field", "bogus_key = 42\n");
+        let err = Config::load_with_override(default_path, Some(&override_path)).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Parse(_)),
+            "expected Parse error for unknown field, got: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn negative_budget_is_rejected() {
+        let default_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml"));
+        let (dir, override_path) = write_temp_config("neg-budget", "transcript_budget = -1\n");
+        let err = Config::load_with_override(default_path, Some(&override_path)).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::InvalidBudget {
+                    field: "transcript_budget",
+                    value: -1
+                }
+            ),
+            "unexpected error: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layered_precedence_defaults_then_user_override_then_env() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let default_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml"));
+        let (dir, override_path) = write_temp_config(
+            "layered-prec",
+            "transcript_budget = 1000\nsearch_budget = 50\n",
+        );
+        std::env::set_var("YT_RUST_MCP_USER_CONFIG", &override_path);
+        std::env::set_var("YOUTUBE_TRANSCRIPT_BUDGET", "1500");
+        std::env::remove_var("YOUTUBE_SEARCH_BUDGET");
+
+        let cfg = Config::load_layered(default_path).unwrap();
+        assert!(cfg.user_config_loaded);
+        assert_eq!(cfg.transcript_budget, 1500);
+        assert_eq!(cfg.search_budget, 50);
+
+        std::env::remove_var("YT_RUST_MCP_USER_CONFIG");
+        std::env::remove_var("YOUTUBE_TRANSCRIPT_BUDGET");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layered_auto_discovers_cache_dir_config_toml_over_local_toml() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let (dir, base_path) = write_temp_config("layered-auto", "search_budget = 100\n");
+        let cache_dir = dir.join("cache");
+        let xdg_dir = dir.join("xdg");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::create_dir_all(&xdg_dir).unwrap();
+        std::fs::write(dir.join("local.toml"), "transcript_budget = 333\n").unwrap();
+        std::fs::write(cache_dir.join("config.toml"), "transcript_budget = 999\n").unwrap();
+
+        std::env::remove_var("YT_RUST_MCP_USER_CONFIG");
+        std::env::remove_var("YOUTUBE_TRANSCRIPT_BUDGET");
+        std::env::set_var("YT_RUST_MCP_CACHE_DIR", &cache_dir);
+        std::env::set_var("XDG_CONFIG_HOME", &xdg_dir);
+
+        let cfg = Config::load_layered(&base_path).unwrap();
+        assert!(cfg.user_config_loaded);
+        assert_eq!(cfg.transcript_budget, 999);
+
+        std::env::remove_var("YT_RUST_MCP_CACHE_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_user_config_env_fails_loudly_when_missing() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let default_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/config/default.toml"));
+        std::env::set_var(
+            "YT_RUST_MCP_USER_CONFIG",
+            "/nonexistent-yt-user-config.toml",
+        );
+        let err = Config::load_layered(default_path).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Read(_)),
+            "expected Read error, got: {err}"
+        );
+        std::env::remove_var("YT_RUST_MCP_USER_CONFIG");
     }
 }

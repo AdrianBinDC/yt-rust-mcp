@@ -1188,6 +1188,7 @@ mod tests {
             skills_dir: std::path::PathBuf::from("skills"),
             enable_transcript: false,
             transcript_default_lang: None,
+            user_config_loaded: false,
         };
         let http = ReqwestYoutube::new("dummy-key".to_string()).unwrap();
         let server = YoutubeServer::new(config, store, http, None, "instructions".to_string());
@@ -1346,6 +1347,7 @@ mod tests {
             skills_dir: std::path::PathBuf::from("skills"),
             enable_transcript: false,
             transcript_default_lang: None,
+            user_config_loaded: false,
         };
         let http = ReqwestYoutube::new("dummy-key".to_string()).unwrap();
         let server = YoutubeServer::new(config, store, http, None, "instructions".to_string());
