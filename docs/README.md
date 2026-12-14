@@ -2,14 +2,14 @@
 
 Product overview lives in the root [`README.md`](../README.md). This folder is the operator and agent contract.
 
-**Mode:** **read-only**. **Auth:** API key via `YOUTUBE_API_KEY` only. No OAuth in v0.3.0.
+**Mode:** **read-only**. **Auth:** API key via `YOUTUBE_API_KEY` only. No OAuth in v0.4.0.
 
 **Transcripts:** optional **experimental** tool — undocumented caption path; see [`SCOPE.md`](./SCOPE.md) and [`QUOTA.md`](./QUOTA.md).
 
 ## Read in this order
 
 1. [`SETUP.md`](./SETUP.md) — clone → `.env` → Cursor / other MCP clients
-2. [`SCOPE.md`](./SCOPE.md) — hard product rails (what v0.3.0 includes and what it refuses)
+2. [`SCOPE.md`](./SCOPE.md) — hard product rails (what v0.4.0 includes and what it refuses)
 3. [`TESTING.md`](./TESTING.md) — unit tests + fixtures only; never live endpoints
 4. [`QUOTA.md`](./QUOTA.md) — local counters for Data API and transcript
 5. [`MCP_CONFORMANCE.md`](./MCP_CONFORMANCE.md) — MCP `2026-07-28` conformance matrix, cache hints, HTTP hardening, and explicit non-goals
