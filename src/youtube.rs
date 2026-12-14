@@ -135,6 +135,7 @@ pub struct CallRequest {
     pub query: BTreeMap<String, String>,
     pub max_pages: u32,
     pub bypass_cache: bool,
+    pub compact: bool,
 }
 
 pub const AUTH_ONLY: &[&str] = &[
@@ -179,9 +180,10 @@ fn allowed_args(method: Method) -> &'static [&'static str] {
             "max_results",
             "max_pages",
             "bypass_cache",
+            "compact",
         ],
         // No paging: paging names are refused earlier with a specific error.
-        Method::Videos => &["id", "part", "hl", "bypass_cache"],
+        Method::Videos => &["id", "part", "hl", "bypass_cache", "compact"],
         Method::Channels => &[
             "id",
             "for_handle",
@@ -192,6 +194,7 @@ fn allowed_args(method: Method) -> &'static [&'static str] {
             "max_pages",
             "page_token",
             "bypass_cache",
+            "compact",
         ],
         Method::Playlists => &[
             "id",
@@ -202,6 +205,7 @@ fn allowed_args(method: Method) -> &'static [&'static str] {
             "max_pages",
             "page_token",
             "bypass_cache",
+            "compact",
         ],
         Method::PlaylistItems => &[
             "playlist_id",
@@ -211,6 +215,7 @@ fn allowed_args(method: Method) -> &'static [&'static str] {
             "max_pages",
             "page_token",
             "bypass_cache",
+            "compact",
         ],
     }
 }
@@ -256,6 +261,10 @@ pub fn prepare(method: Method, raw: &Value, hard_cap: u32) -> Result<CallRequest
     };
     let bypass_cache = obj
         .get("bypass_cache")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let compact = obj
+        .get("compact")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let mut query = BTreeMap::new();
@@ -327,6 +336,7 @@ pub fn prepare(method: Method, raw: &Value, hard_cap: u32) -> Result<CallRequest
         query,
         max_pages,
         bypass_cache,
+        compact,
     })
 }
 
@@ -563,5 +573,18 @@ mod tests {
                 "key {key}"
             );
         }
+    }
+
+    #[test]
+    fn compact_flag_shares_cache_key_and_is_not_forwarded_in_query() {
+        let raw = prepare(Method::Videos, &json!({"id": "abc", "compact": false}), 5).unwrap();
+        let compact = prepare(Method::Videos, &json!({"id": "abc", "compact": true}), 5).unwrap();
+        assert!(!raw.compact);
+        assert!(compact.compact);
+        assert!(!compact.query.contains_key("compact"));
+        assert_eq!(
+            cache_key(Method::Videos, &raw.query),
+            cache_key(Method::Videos, &compact.query)
+        );
     }
 }
