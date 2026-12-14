@@ -1,8 +1,10 @@
 //! Binary entry: stdio MCP by default, or Streamable HTTP with `--http`.
 
 use clap::Parser;
+use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::ServiceExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 use yt_rust_mcp::config::Config;
 use yt_rust_mcp::default_log_filter;
@@ -61,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open(&config.db_path, config.sqlite_page_cache_kib)?;
     let instructions = config.load_instructions()?;
     let tool_descriptions = config.load_tool_descriptions()?;
+    let skills = Arc::new(SkillCatalog::from_dir(&config.skills_dir)?);
     let http = build_http(api_key).await?;
     let transcript_http = if config.enable_transcript {
         Some(build_transcript_http().await?)
@@ -68,7 +71,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let server = YoutubeServer::new(config, store, http, transcript_http, instructions)
-        .with_tool_descriptions(tool_descriptions);
+        .with_tool_descriptions(tool_descriptions)
+        .with_skills(skills);
 
     match mode {
         TransportMode::Http(opts) => run_http(&opts, server).await?,

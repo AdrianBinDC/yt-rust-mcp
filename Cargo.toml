@@ -9,6 +9,7 @@ description = "Read-only YouTube Data API v3 MCP server"
 [dependencies]
 rmcp = { version = "3.8", features = [
   "server",
+  "skills-fs",
   "transport-io",
   "transport-streamable-http-server",
 ] }

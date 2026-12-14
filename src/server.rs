@@ -4,6 +4,10 @@ use crate::channel_recent::{
 };
 use crate::config::Config;
 use crate::error::ToolError;
+use crate::resources::{
+    local_resources, read_quota_status_resource, read_server_config_resource, QUOTA_STATUS_URI,
+    SERVER_CONFIG_URI, STATIC_RESOURCE_TTL_MS,
+};
 use crate::store::{QuotaLimits, QuotaStatus, Store};
 use crate::transcript::execute::{execute as transcript_execute, ReqwestTranscript};
 use crate::transcript::model::TranscriptOutput;
@@ -12,14 +16,21 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use rmcp::handler::server::common::schema_for_output;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{tool, tool_handler, tool_router, ServerHandler};
+use rmcp::model::{
+    CacheScope, CallToolResult, ContentBlock, GetSkillRequestParams, GetSkillResult,
+    Implementation, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
+    ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
+    ReadResourceResponse, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Turn tool args into the JSON `prepare` reads. Unset typed fields are omitted
 /// (not null) because `prepare` treats any present key as set.
@@ -41,6 +52,7 @@ pub struct YoutubeServer {
     transcript_http: Option<std::sync::Arc<ReqwestTranscript>>,
     instructions: String,
     tool_router: ToolRouter<Self>,
+    skills: Option<Arc<SkillCatalog>>,
 }
 
 impl YoutubeServer {
@@ -62,7 +74,14 @@ impl YoutubeServer {
             transcript_http: transcript_http.map(std::sync::Arc::new),
             instructions,
             tool_router,
+            skills: None,
         }
+    }
+
+    /// Attach a loaded `SkillCatalog` for SEP-2640 `skills/*` and `skill://*` resources.
+    pub fn with_skills(mut self, skills: Arc<SkillCatalog>) -> Self {
+        self.skills = Some(skills);
+        self
     }
 
     /// Patch tool descriptions on `tool_router.map` from runtime `prompts/tools/*.md` files.
@@ -687,9 +706,108 @@ impl ServerHandler for YoutubeServer {
             .with_title("YouTube Read-Only MCP")
             .with_description(env!("CARGO_PKG_DESCRIPTION"))
             .with_website_url("https://github.com/AdrianBinDC/yt-rust-mcp");
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(server_info)
-            .with_instructions(self.instructions.clone())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_skills_with_directory_read()
+                .build(),
+        )
+        .with_server_info(server_info)
+        .with_instructions(self.instructions.clone())
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, rmcp::ErrorData> {
+        let result = match &self.skills {
+            Some(catalog) => catalog.list_skills(),
+            None => ListSkillsResult::default(),
+        };
+        Ok(result
+            .with_ttl_ms(STATIC_RESOURCE_TTL_MS)
+            .with_cache_scope(CacheScope::Public))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, rmcp::ErrorData> {
+        match &self.skills {
+            Some(catalog) => catalog.get_skill(&request.uri),
+            None => Err(rmcp::ErrorData::invalid_params(
+                format!("unknown skill {}", request.uri),
+                None,
+            )),
+        }
+    }
+
+    async fn read_resource_directory(
+        &self,
+        request: ReadResourceDirectoryRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceDirectoryResult, rmcp::ErrorData> {
+        match &self.skills {
+            Some(catalog) => catalog.read_resource_directory(&request.uri),
+            None => Err(rmcp::ErrorData::invalid_params(
+                format!("not a directory: {}", request.uri),
+                None,
+            )),
+        }
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, rmcp::ErrorData> {
+        let mut all = self
+            .skills
+            .as_ref()
+            .map(|c| c.resources())
+            .unwrap_or_default();
+        all.extend(local_resources());
+        Ok(ListResourcesResult::with_all_items(all)
+            .with_ttl_ms(STATIC_RESOURCE_TTL_MS)
+            .with_cache_scope(CacheScope::Public))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, rmcp::ErrorData> {
+        if let Some(catalog) = &self.skills {
+            if let Some(res) = catalog.read_resource(&request.uri) {
+                return Ok(res
+                    .with_ttl_ms(STATIC_RESOURCE_TTL_MS)
+                    .with_cache_scope(CacheScope::Public)
+                    .into());
+            }
+        }
+        if request.uri == QUOTA_STATUS_URI {
+            let this = self.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let store = this
+                    .store
+                    .lock()
+                    .map_err(|e| ToolError::Store(e.to_string()))?;
+                read_quota_status_resource(&store, &this.config)
+            })
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+            return Ok(res.into());
+        }
+        if request.uri == SERVER_CONFIG_URI {
+            let res = read_server_config_resource(&self.config)
+                .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+            return Ok(res.into());
+        }
+        Err(rmcp::ErrorData::resource_not_found(request.uri, None))
     }
 }
 
@@ -943,6 +1061,7 @@ mod tests {
             cache_dir: std::env::temp_dir(),
             db_path: path.clone(),
             prompts_dir: std::path::PathBuf::from("prompts"),
+            skills_dir: std::path::PathBuf::from("skills"),
             enable_transcript: false,
             transcript_default_lang: None,
         };
@@ -1100,6 +1219,7 @@ mod tests {
             cache_dir: std::env::temp_dir(),
             db_path: path.clone(),
             prompts_dir: std::path::PathBuf::from("prompts"),
+            skills_dir: std::path::PathBuf::from("skills"),
             enable_transcript: false,
             transcript_default_lang: None,
         };

@@ -77,6 +77,7 @@ pub struct Config {
     pub cache_dir: PathBuf,
     pub db_path: PathBuf,
     pub prompts_dir: PathBuf,
+    pub skills_dir: PathBuf,
     /// Experimental transcript tool. Off unless `ENABLE_MCP_TRANSCRIPT` is `1`/`true`.
     pub enable_transcript: bool,
     /// When the tool omits `lang`, prefer this caption language (e.g. `en`).
@@ -125,6 +126,9 @@ impl Config {
         let prompts_dir = std::env::var_os("YT_RUST_MCP_PROMPTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("prompts"));
+        let skills_dir = std::env::var_os("YT_RUST_MCP_SKILLS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("skills"));
         Ok(Self {
             search_budget,
             non_search_budget,
@@ -136,6 +140,7 @@ impl Config {
             db_path: cache_dir.join("yt-rust-mcp.db"),
             cache_dir,
             prompts_dir,
+            skills_dir,
             enable_transcript: env_flag("ENABLE_MCP_TRANSCRIPT"),
             transcript_default_lang: env_trimmed("DEFAULT_TRANSCRIPT_LANGUAGE"),
         })
