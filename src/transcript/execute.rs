@@ -7,6 +7,7 @@ use crate::transcript::parse::parse_timedtext;
 use crate::transcript::render::{render, render_chunk};
 use crate::transcript::select::{select_track, timedtext_url};
 use serde_json::{json, Value};
+use std::time::Instant;
 
 /// Network seam so tests can run on fixtures. The live impl is `ReqwestTranscript`.
 pub trait TranscriptHttp {
@@ -39,7 +40,17 @@ pub fn execute(
     let cached = if bypass_cache {
         None
     } else {
-        store.get_fresh(&key, now)?
+        let started = Instant::now();
+        let body = store.get_fresh(&key, now)?;
+        crate::perf::observe(
+            store,
+            "youtube_transcript",
+            "cache_lookup",
+            started,
+            Some(body.is_some()),
+            bypass_cache,
+        );
+        body
     };
     let (saved, cached_flag) = if let Some(body) = cached {
         tracing::debug!(
@@ -75,11 +86,64 @@ pub fn execute(
             counter = "transcript",
             "transcript"
         );
-        let player = http.player(video_id)?;
+        let started = Instant::now();
+        let player = match http.player(video_id) {
+            Ok(v) => v,
+            Err(e) => {
+                crate::perf::observe(
+                    store,
+                    "youtube_transcript",
+                    "transcript_player",
+                    started,
+                    Some(false),
+                    bypass_cache,
+                );
+                return Err(e);
+            }
+        };
+        crate::perf::observe(
+            store,
+            "youtube_transcript",
+            "transcript_player",
+            started,
+            Some(false),
+            bypass_cache,
+        );
         let track = select_track(&player, lang)?;
         let url = timedtext_url(&track.base_url)?;
-        let body = http.timedtext(&url)?;
+        let started = Instant::now();
+        let body = match http.timedtext(&url) {
+            Ok(v) => v,
+            Err(e) => {
+                crate::perf::observe(
+                    store,
+                    "youtube_transcript",
+                    "transcript_timedtext",
+                    started,
+                    Some(false),
+                    bypass_cache,
+                );
+                return Err(e);
+            }
+        };
+        crate::perf::observe(
+            store,
+            "youtube_transcript",
+            "transcript_timedtext",
+            started,
+            Some(false),
+            bypass_cache,
+        );
+        let started = Instant::now();
         let cues = parse_timedtext(&body)?;
+        crate::perf::observe(
+            store,
+            "youtube_transcript",
+            "transcript_parse",
+            started,
+            Some(false),
+            bypass_cache,
+        );
         let saved = json!({
             "video_id": video_id,
             "language_code": track.language_code,
@@ -91,6 +155,7 @@ pub fn execute(
             })).collect::<Vec<_>>(),
         });
         // Errors above return early, so failures are never cached.
+        let started = Instant::now();
         store.put(
             &key,
             &saved.to_string(),
@@ -98,9 +163,18 @@ pub fn execute(
             now,
             max_entries,
         )?;
+        crate::perf::observe(
+            store,
+            "youtube_transcript",
+            "cache_store",
+            started,
+            Some(false),
+            bypass_cache,
+        );
         (saved, false)
     };
-    response(
+    let started = Instant::now();
+    let out = response(
         video_id,
         format,
         &saved,
@@ -108,7 +182,16 @@ pub fn execute(
         slice,
         start_cue_idx,
         default_max_inline_chars,
-    )
+    )?;
+    crate::perf::observe(
+        store,
+        "youtube_transcript",
+        "transcript_render",
+        started,
+        Some(cached_flag),
+        bypass_cache,
+    );
+    Ok(out)
 }
 
 fn validate_slice(slice: &TranscriptSlice) -> Result<usize, ToolError> {

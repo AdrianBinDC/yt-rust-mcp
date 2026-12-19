@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Turn tool args into the JSON `prepare` reads. Unset typed fields are omitted
 /// (not null) because `prepare` treats any present key as set.
@@ -118,6 +119,7 @@ impl YoutubeServer {
 
     /// Blocking: SQLite and reqwest::blocking. Call only from spawn_blocking.
     fn run(&self, method: Method, args: Value) -> Result<Value, ToolError> {
+        let started = Instant::now();
         let request = prepare(method, &args, self.config.max_pages_hard_cap)?;
         let bypass_cache = request.bypass_cache;
         let compact = request.compact;
@@ -126,11 +128,20 @@ impl YoutubeServer {
         let now_zoned = ZonedDateTime::now().with_time_zone(tz);
         let today = now_zoned.date().to_string();
         let now = now_zoned.timestamp().as_second();
+        let lock_start = Instant::now();
         let store = self
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
-        let out = execute(
+        crate::perf::observe(
+            &store,
+            method.tool_name(),
+            "store_lock",
+            lock_start,
+            None,
+            false,
+        );
+        let result = execute(
             &store,
             self.http.as_ref(),
             request,
@@ -140,7 +151,19 @@ impl YoutubeServer {
             now,
             &today,
             self.config.max_entries,
-        )?;
+        );
+        crate::perf::observe(
+            &store,
+            method.tool_name(),
+            "total",
+            started,
+            result
+                .as_ref()
+                .ok()
+                .and_then(|out| out.get("cached").and_then(Value::as_bool)),
+            bypass_cache,
+        );
+        let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
         tracing::debug!(
@@ -157,17 +180,27 @@ impl YoutubeServer {
 
     /// Blocking, like `run`: call only from spawn_blocking.
     fn run_channel_recent(&self, args: ChannelRecentArgs) -> Result<Value, ToolError> {
+        let started = Instant::now();
         let request = prepare_channel_recent(&args)?;
         let tz =
             TimeZone::get("America/Los_Angeles").map_err(|e| ToolError::Store(e.to_string()))?;
         let now_zoned = ZonedDateTime::now().with_time_zone(tz);
         let today = now_zoned.date().to_string();
         let now = now_zoned.timestamp().as_second();
+        let lock_start = Instant::now();
         let store = self
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
-        let out = execute_channel_recent(
+        crate::perf::observe(
+            &store,
+            "youtube_channel_recent",
+            "store_lock",
+            lock_start,
+            None,
+            false,
+        );
+        let result = execute_channel_recent(
             &store,
             self.http.as_ref(),
             &request,
@@ -178,7 +211,19 @@ impl YoutubeServer {
             now,
             &today,
             self.config.max_entries,
-        )?;
+        );
+        crate::perf::observe(
+            &store,
+            "youtube_channel_recent",
+            "total",
+            started,
+            result
+                .as_ref()
+                .ok()
+                .and_then(|out| out.get("cached").and_then(Value::as_bool)),
+            request.bypass_cache,
+        );
+        let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
         tracing::debug!(
@@ -224,6 +269,7 @@ impl YoutubeServer {
 
     /// Blocking, like `run`: call only from spawn_blocking.
     fn run_transcript(&self, args: TranscriptArgs) -> Result<Value, ToolError> {
+        let started = Instant::now();
         let prepared = prepare_transcript(&args)?;
         // Tool `lang` wins; otherwise DEFAULT_TRANSCRIPT_LANGUAGE when set.
         let lang = prepared
@@ -234,28 +280,51 @@ impl YoutubeServer {
         let now_zoned = ZonedDateTime::now().with_time_zone(tz);
         let today = now_zoned.date().to_string();
         let now = now_zoned.timestamp().as_second();
+        let lock_start = Instant::now();
         let store = self
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
-        let http = self.transcript_http.as_ref().ok_or_else(|| {
-            ToolError::Store("transcript tool is disabled (ENABLE_MCP_TRANSCRIPT)".into())
-        })?;
-        let out = transcript_execute(
+        crate::perf::observe(
             &store,
-            http.as_ref(),
-            &prepared.video_id,
-            lang.as_deref(),
-            prepared.format.as_deref(),
+            "youtube_transcript",
+            "store_lock",
+            lock_start,
+            None,
+            false,
+        );
+        let result = match self.transcript_http.as_ref() {
+            None => Err(ToolError::Store(
+                "transcript tool is disabled (ENABLE_MCP_TRANSCRIPT)".into(),
+            )),
+            Some(http) => transcript_execute(
+                &store,
+                http.as_ref(),
+                &prepared.video_id,
+                lang.as_deref(),
+                prepared.format.as_deref(),
+                prepared.bypass_cache,
+                &prepared.slice,
+                self.config.transcript_max_inline_chars,
+                self.config.ttl_seconds.transcript,
+                self.config.transcript_budget,
+                now,
+                &today,
+                self.config.max_entries,
+            ),
+        };
+        crate::perf::observe(
+            &store,
+            "youtube_transcript",
+            "total",
+            started,
+            result
+                .as_ref()
+                .ok()
+                .and_then(|out| out.get("cached").and_then(Value::as_bool)),
             prepared.bypass_cache,
-            &prepared.slice,
-            self.config.transcript_max_inline_chars,
-            self.config.ttl_seconds.transcript,
-            self.config.transcript_budget,
-            now,
-            &today,
-            self.config.max_entries,
-        )?;
+        );
+        let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
         tracing::debug!(
@@ -301,6 +370,7 @@ impl YoutubeServer {
         args: &QuotaStatusArgs,
         ts: Timestamp,
     ) -> Result<Value, ToolError> {
+        let started = Instant::now();
         prepare_quota_status(args)?;
         let today = quota_day_for_timestamp(ts)?;
         let store = self
@@ -317,6 +387,14 @@ impl YoutubeServer {
                 max_entries: self.config.max_entries,
             },
         )?;
+        crate::perf::observe(
+            &store,
+            "youtube_quota_status",
+            "total",
+            started,
+            None,
+            false,
+        );
         tracing::debug!(
             tool = "youtube_quota_status",
             quota_day = %status.quota_day,
@@ -345,12 +423,14 @@ impl YoutubeServer {
 
     /// Blocking: read-only SQLite diagnostics & recommendations, zero network calls.
     fn run_diagnostics(&self, args: DiagnosticsArgs) -> Result<Value, ToolError> {
+        let started = Instant::now();
         prepare_diagnostics(&args)?;
         let store = self
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
         let report = build_diagnostics_snapshot(&store, &self.config)?;
+        crate::perf::observe(&store, "youtube_diagnostics", "total", started, None, false);
         serde_json::to_value(report).map_err(|e| ToolError::Store(e.to_string()))
     }
 

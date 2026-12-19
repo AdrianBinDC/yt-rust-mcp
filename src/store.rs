@@ -84,11 +84,30 @@ pub struct ErrorMetricRaw {
     pub count: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerfMetricRaw {
+    pub tool: String,
+    pub phase: String,
+    pub count: i64,
+    pub total_ms: i64,
+    pub max_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerfHistogramRaw {
+    pub tool: String,
+    pub phase: String,
+    pub bucket_ms: i64,
+    pub count: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredMetrics {
     pub tools: Vec<ToolMetricRaw>,
     pub errors: Vec<ErrorMetricRaw>,
     pub cache_evictions: i64,
+    pub perf: Vec<PerfMetricRaw>,
+    pub perf_histograms: Vec<PerfHistogramRaw>,
 }
 
 pub struct Store {
@@ -135,6 +154,18 @@ impl Store {
             CREATE TABLE IF NOT EXISTS meta_counters (
                 name TEXT PRIMARY KEY,
                 value INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS perf_metrics (
+                tool TEXT NOT NULL, phase TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                total_ms INTEGER NOT NULL DEFAULT 0,
+                max_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tool, phase)
+            );
+            CREATE TABLE IF NOT EXISTS perf_histograms (
+                tool TEXT NOT NULL, phase TEXT NOT NULL,
+                bucket_ms INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tool, phase, bucket_ms)
             );",
         )
         .map_err(|e| ToolError::Store(e.to_string()))?;
@@ -347,6 +378,36 @@ impl Store {
         Ok(())
     }
 
+    /// Record one perf observation: cumulative count/total/max plus a histogram
+    /// bucket. Called from `crate::perf::observe`; errors are swallowed there.
+    pub fn record_perf(&self, tool: &str, phase: &str, duration_ms: u64) -> Result<(), ToolError> {
+        let duration = i64::try_from(duration_ms).unwrap_or(i64::MAX);
+        let bucket = crate::perf::bucket_for(duration_ms);
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO perf_metrics (tool, phase, count, total_ms, max_ms)
+             VALUES (?1, ?2, 1, ?3, ?3)
+             ON CONFLICT(tool, phase) DO UPDATE SET
+                count = count + 1,
+                total_ms = total_ms + excluded.total_ms,
+                max_ms = MAX(max_ms, excluded.max_ms)",
+            params![tool, phase, duration],
+        )
+        .map_err(|e| ToolError::Store(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO perf_histograms (tool, phase, bucket_ms, count)
+             VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(tool, phase, bucket_ms) DO UPDATE SET count = count + 1",
+            params![tool, phase, bucket],
+        )
+        .map_err(|e| ToolError::Store(e.to_string()))?;
+        tx.commit().map_err(|e| ToolError::Store(e.to_string()))?;
+        Ok(())
+    }
+
     /// Read all aggregate operational metrics from SQLite (zero network calls).
     pub fn read_metrics(&self) -> Result<StoredMetrics, ToolError> {
         let mut tool_stmt = self
@@ -404,10 +465,56 @@ impl Store {
             .map_err(|e| ToolError::Store(e.to_string()))?
             .unwrap_or(0);
 
+        let mut perf_stmt = self
+            .conn
+            .prepare(
+                "SELECT tool, phase, count, total_ms, max_ms
+                 FROM perf_metrics ORDER BY tool ASC, phase ASC",
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        let perf = perf_stmt
+            .query_map([], |row| {
+                Ok(PerfMetricRaw {
+                    tool: row.get(0)?,
+                    phase: row.get(1)?,
+                    count: row.get(2)?,
+                    total_ms: row.get(3)?,
+                    max_ms: row.get(4)?,
+                })
+            })
+            .map_err(|e| ToolError::Store(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        drop(perf_stmt);
+
+        let mut hist_stmt = self
+            .conn
+            .prepare(
+                "SELECT tool, phase, bucket_ms, count
+                 FROM perf_histograms
+                 ORDER BY tool ASC, phase ASC,
+                          CASE WHEN bucket_ms = -1 THEN 1 ELSE 0 END, bucket_ms ASC",
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        let perf_histograms = hist_stmt
+            .query_map([], |row| {
+                Ok(PerfHistogramRaw {
+                    tool: row.get(0)?,
+                    phase: row.get(1)?,
+                    bucket_ms: row.get(2)?,
+                    count: row.get(3)?,
+                })
+            })
+            .map_err(|e| ToolError::Store(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+
         Ok(StoredMetrics {
             tools,
             errors,
             cache_evictions,
+            perf,
+            perf_histograms,
         })
     }
 }
@@ -676,5 +783,55 @@ mod tests {
         assert!(store.get_fresh("b", 205).unwrap().is_none());
         assert!(store.get_fresh("c", 205).unwrap().is_some());
         assert!(store.get_fresh("d", 205).unwrap().is_some());
+    }
+
+    #[test]
+    fn record_perf_aggregates_and_histogram_buckets() {
+        let store = temp_store();
+        store.record_perf("youtube_search", "http", 30).unwrap();
+        store.record_perf("youtube_search", "http", 30).unwrap();
+        store.record_perf("youtube_search", "http", 3000).unwrap();
+        store
+            .record_perf("youtube_search", "cache_lookup", 5)
+            .unwrap();
+
+        let metrics = store.read_metrics().unwrap();
+        let http = metrics
+            .perf
+            .iter()
+            .find(|p| p.phase == "http")
+            .expect("http perf row");
+        assert_eq!(http.count, 3);
+        assert_eq!(http.total_ms, 3060);
+        assert_eq!(http.max_ms, 3000);
+        let lookup = metrics
+            .perf
+            .iter()
+            .find(|p| p.phase == "cache_lookup")
+            .expect("cache_lookup perf row");
+        assert_eq!(lookup.count, 1);
+
+        // bucket_for: 30 -> 50, 3000 -> 5000, 5 -> 5.
+        let hist: Vec<(String, i64, i64)> = metrics
+            .perf_histograms
+            .iter()
+            .map(|h| (h.phase.clone(), h.bucket_ms, h.count))
+            .collect();
+        assert!(hist.contains(&("http".to_string(), 50, 2)), "{hist:?}");
+        assert!(hist.contains(&("http".to_string(), 5000, 1)), "{hist:?}");
+        assert!(
+            hist.contains(&("cache_lookup".to_string(), 5, 1)),
+            "{hist:?}"
+        );
+    }
+
+    #[test]
+    fn record_perf_overflow_goes_to_sentinel_bucket() {
+        let store = temp_store();
+        store.record_perf("youtube_search", "http", 20_000).unwrap();
+        let metrics = store.read_metrics().unwrap();
+        assert_eq!(metrics.perf_histograms.len(), 1);
+        assert_eq!(metrics.perf_histograms[0].bucket_ms, -1);
+        assert_eq!(metrics.perf_histograms[0].count, 1);
     }
 }
