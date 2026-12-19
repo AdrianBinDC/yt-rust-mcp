@@ -133,6 +133,7 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
+        let hold_start = Instant::now();
         let mut perf_sink = Vec::new();
         crate::perf::observe(
             &mut perf_sink,
@@ -166,6 +167,7 @@ impl YoutubeServer {
             bypass_cache,
         );
         let _ = store.record_perf_batch(&perf_sink);
+        perf_sink.clear();
         let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
@@ -178,6 +180,15 @@ impl YoutubeServer {
             "tool call"
         );
         let _ = store.record_tool_call(method.tool_name(), cached, bypass_cache, response_bytes);
+        crate::perf::observe(
+            &mut perf_sink,
+            method.tool_name(),
+            "store_hold",
+            hold_start,
+            None,
+            false,
+        );
+        let _ = store.record_perf_batch(&perf_sink);
         Ok(out)
     }
 
@@ -195,6 +206,7 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
+        let hold_start = Instant::now();
         let mut perf_sink = Vec::new();
         crate::perf::observe(
             &mut perf_sink,
@@ -229,6 +241,7 @@ impl YoutubeServer {
             request.bypass_cache,
         );
         let _ = store.record_perf_batch(&perf_sink);
+        perf_sink.clear();
         let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
@@ -247,6 +260,15 @@ impl YoutubeServer {
             request.bypass_cache,
             response_bytes,
         );
+        crate::perf::observe(
+            &mut perf_sink,
+            "youtube_channel_recent",
+            "store_hold",
+            hold_start,
+            None,
+            false,
+        );
+        let _ = store.record_perf_batch(&perf_sink);
         Ok(out)
     }
 
@@ -291,6 +313,7 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
+        let hold_start = Instant::now();
         let mut perf_sink = Vec::new();
         crate::perf::observe(
             &mut perf_sink,
@@ -333,6 +356,7 @@ impl YoutubeServer {
             prepared.bypass_cache,
         );
         let _ = store.record_perf_batch(&perf_sink);
+        perf_sink.clear();
         let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
@@ -349,6 +373,15 @@ impl YoutubeServer {
             prepared.bypass_cache,
             response_bytes,
         );
+        crate::perf::observe(
+            &mut perf_sink,
+            "youtube_transcript",
+            "store_hold",
+            hold_start,
+            None,
+            false,
+        );
+        let _ = store.record_perf_batch(&perf_sink);
         Ok(out)
     }
 
