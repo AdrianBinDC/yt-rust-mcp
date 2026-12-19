@@ -603,6 +603,16 @@ mod tests {
         Store::open(&path, 2048).unwrap()
     }
 
+    fn test_limits() -> crate::store::QuotaLimits {
+        crate::store::QuotaLimits {
+            search_budget: 100,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            transcript_enabled: true,
+            max_entries: 10_000,
+        }
+    }
+
     fn ttl() -> TtlSeconds {
         TtlSeconds {
             search: 3600,
@@ -756,10 +766,23 @@ mod tests {
             vec!["youtube.channels.list", "youtube.playlistItems.list"]
         );
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_998
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            2
         );
-        assert_eq!(store.remaining("search", 100, "2026-03-16").unwrap(), 100);
+        assert_eq!(
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .search
+                .spent,
+            0
+        );
     }
 
     #[test]
@@ -818,10 +841,23 @@ mod tests {
             Some("vid1,vid2,vid3")
         );
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_997
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            3
         );
-        assert_eq!(store.remaining("search", 100, "2026-03-16").unwrap(), 100);
+        assert_eq!(
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .search
+                .spent,
+            0
+        );
     }
 
     #[test]
@@ -1042,8 +1078,13 @@ mod tests {
             vec!["youtube.channels.list", "youtube.playlistItems.list"]
         );
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_998
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            2
         );
     }
 
@@ -1090,8 +1131,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_997
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            3
         );
     }
 
@@ -1122,8 +1168,13 @@ mod tests {
         assert_eq!(first["cached"], false);
         assert_eq!(http.hit_methods().len(), 3);
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_997
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            3
         );
 
         // Repeat call: all 3 steps hit SQLite cache -> 0 new HTTP hits, 0 new debits.
@@ -1144,8 +1195,13 @@ mod tests {
         assert_eq!(second["items"], first["items"]);
         assert_eq!(http.hit_methods().len(), 3);
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_997
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            3
         );
 
         // bypass_cache: true refreshes all 3 underlying entries.
@@ -1172,8 +1228,13 @@ mod tests {
         assert_eq!(third["cached"], false);
         assert_eq!(http.hit_methods().len(), 6);
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_994
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            6
         );
     }
 
@@ -1285,8 +1346,13 @@ mod tests {
             vec!["youtube.channels.list", "youtube.playlistItems.list"]
         );
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-03-16").unwrap(),
-            9_998
+            store
+                .quota_status("2026-03-16", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            2
         );
     }
 

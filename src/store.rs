@@ -282,20 +282,6 @@ impl Store {
         })
     }
 
-    pub fn can_spend(
-        &self,
-        counter: &str,
-        cost: i64,
-        budget: i64,
-        today: &str,
-    ) -> Result<bool, ToolError> {
-        Ok(self.spent_today(counter, today)? + cost <= budget)
-    }
-
-    pub fn remaining(&self, counter: &str, budget: i64, today: &str) -> Result<i64, ToolError> {
-        Ok(budget - self.spent_today(counter, today)?)
-    }
-
     pub fn debit(
         &self,
         counter: &str,
@@ -590,17 +576,30 @@ mod tests {
     fn search_debit_does_not_change_non_search() {
         let store = temp_store();
         store.debit("search", 1, 100, "2026-11-01").unwrap();
-        assert!(store
-            .can_spend("non_search", 1, 10_000, "2026-11-01")
-            .unwrap());
+        let status = store
+            .quota_status("2026-11-01", default_limits(true, 10_000))
+            .unwrap();
+        assert_eq!(status.counters.search.spent, 1);
+        assert_eq!(status.counters.non_search.spent, 0);
     }
 
     #[test]
     fn remaining_resets_before_the_new_day_is_written() {
         let store = temp_store();
         store.debit("search", 3, 10, "2026-11-01").unwrap();
-        assert_eq!(store.remaining("search", 10, "2026-11-01").unwrap(), 7);
-        assert_eq!(store.remaining("search", 10, "2026-11-02").unwrap(), 10);
+        let limits = QuotaLimits {
+            search_budget: 10,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            transcript_enabled: true,
+            max_entries: 10_000,
+        };
+        let day_one = store.quota_status("2026-11-01", limits).unwrap();
+        assert_eq!(day_one.counters.search.spent, 3);
+        assert_eq!(day_one.counters.search.remaining, 7);
+        let day_two = store.quota_status("2026-11-02", limits).unwrap();
+        assert_eq!(day_two.counters.search.spent, 0);
+        assert_eq!(day_two.counters.search.remaining, 10);
     }
 
     #[test]

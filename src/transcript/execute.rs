@@ -66,16 +66,10 @@ pub fn execute(
             true,
         )
     } else {
-        // Only live fetches spend budget; cache hits are free.
-        if !store.can_spend("transcript", 1, budget, today)? {
-            let remaining = store.remaining("transcript", budget, today)?;
-            return Err(ToolError::QuotaExhausted {
-                counter: "transcript",
-                remaining,
-                cost: 1,
-            });
-        }
-        // Debit before the network call: a failed attempt still hits YouTube.
+        // Only live fetches spend budget; cache hits are free. Debit before
+        // the network call: a failed attempt still hits YouTube. `debit`
+        // re-reads spent inside its transaction and returns
+        // `QuotaExhausted` on exhaustion.
         store.debit("transcript", 1, budget, today)?;
         tracing::debug!(
             video_id,
@@ -338,6 +332,7 @@ impl ReqwestTranscript {
     pub fn new() -> Self {
         let client = reqwest::blocking::Client::builder()
             .user_agent(ANDROID_USER_AGENT)
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("reqwest client");
         Self { client }
@@ -421,6 +416,16 @@ mod tests {
 
     const ONE_DAY: i64 = 86_400;
     const THIRTY_DAYS: i64 = 2_592_000;
+
+    fn test_limits() -> crate::store::QuotaLimits {
+        crate::store::QuotaLimits {
+            search_budget: 100,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            transcript_enabled: true,
+            max_entries: 10_000,
+        }
+    }
 
     struct FakeHttp {
         calls: AtomicUsize,
@@ -534,12 +539,18 @@ mod tests {
         assert!(second["body"].as_str().unwrap().contains("00:00:01,200"));
         assert_eq!(second["cached"], true);
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
-        assert!(store
-            .can_spend("transcript", 199, 200, "2026-11-01")
-            .unwrap());
-        assert!(!store
-            .can_spend("transcript", 200, 200, "2026-11-01")
-            .unwrap());
+        assert_eq!(
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            1
+        );
+        // One debit leaves exactly 199 of the 200 budget.
+        store.debit("transcript", 199, 200, "2026-11-01").unwrap();
+        assert!(store.debit("transcript", 1, 200, "2026-11-01").is_err());
     }
 
     #[test]
@@ -570,8 +581,13 @@ mod tests {
         assert_eq!(initial["cached"], false);
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-11-01").unwrap(),
-            199
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            1
         );
 
         // Past 24 hours: still a cache hit, zero debit.
@@ -594,8 +610,13 @@ mod tests {
         assert_eq!(past_24h["cached"], true);
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-11-02").unwrap(),
-            200
+            store
+                .quota_status("2026-11-02", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            0
         );
 
         // At +29 days: still fresh, zero debit.
@@ -618,8 +639,13 @@ mod tests {
         assert_eq!(day_29["cached"], true);
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-11-30").unwrap(),
-            200
+            store
+                .quota_status("2026-11-30", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            0
         );
 
         // One second before the 30-day boundary: still fresh.
@@ -642,8 +668,13 @@ mod tests {
         assert_eq!(just_before_expiry["cached"], true);
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-12-01").unwrap(),
-            200
+            store
+                .quota_status("2026-12-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            0
         );
 
         // At the exact 30-day boundary (expires_at <= now): expires and re-fetches.
@@ -666,8 +697,13 @@ mod tests {
         assert_eq!(at_expiry["cached"], false);
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-12-01").unwrap(),
-            199
+            store
+                .quota_status("2026-12-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            1
         );
     }
 
@@ -700,8 +736,13 @@ mod tests {
         assert_eq!(first["text"], "hello world\nsecond line\n");
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-11-01").unwrap(),
-            199
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            1
         );
 
         // Fresh entry exists, but bypass_cache: true fetches live, debits the
@@ -726,8 +767,13 @@ mod tests {
         assert_eq!(refreshed["text"], "updated-2 world\nsecond line\n");
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-11-01").unwrap(),
-            198
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            2
         );
 
         // Subsequent normal call past the original expiry still hits the rewritten row.
@@ -751,8 +797,13 @@ mod tests {
         assert_eq!(after_rewrite["text"], "updated-2 world\nsecond line\n");
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-12-01").unwrap(),
-            200
+            store
+                .quota_status("2026-12-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            0
         );
 
         // And the rewritten row expires at its own 30-day boundary.
@@ -779,8 +830,13 @@ mod tests {
         );
         assert_eq!(http.calls.load(Ordering::SeqCst), 3);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-12-06").unwrap(),
-            199
+            store
+                .quota_status("2026-12-06", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            1
         );
     }
 
@@ -896,8 +952,13 @@ mod tests {
         assert!(page2.get("next_cursor").is_none());
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-11-01").unwrap(),
-            199
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            1
         );
     }
 
@@ -1017,8 +1078,13 @@ mod tests {
         }
         assert_eq!(http.calls.load(Ordering::SeqCst), 0);
         assert_eq!(
-            store.remaining("transcript", 200, "2026-11-01").unwrap(),
-            200
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .transcript
+                .spent,
+            0
         );
     }
 
