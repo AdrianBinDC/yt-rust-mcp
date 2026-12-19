@@ -16,6 +16,7 @@ pub fn execute(
     now: i64,
     today: &str,
     max_entries: i64,
+    perf_sink: &mut Vec<crate::perf::PerfObservation>,
 ) -> Result<Value, ToolError> {
     let mut page_query = request.query.clone();
     let mut merged_items = Vec::new();
@@ -45,7 +46,7 @@ pub fn execute(
             let result = store.get_fresh(&key, now);
             let body = result?;
             crate::perf::observe(
-                store,
+                perf_sink,
                 request.method.tool_name(),
                 "cache_lookup",
                 started,
@@ -65,7 +66,7 @@ pub fn execute(
             let started = Instant::now();
             let parsed = serde_json::from_str(&text).map_err(|e| ToolError::Store(e.to_string()));
             crate::perf::observe(
-                store,
+                perf_sink,
                 request.method.tool_name(),
                 "parse",
                 started,
@@ -92,7 +93,7 @@ pub fn execute(
                 Ok(v) => v,
                 Err(e) => {
                     crate::perf::observe(
-                        store,
+                        perf_sink,
                         request.method.tool_name(),
                         "http",
                         started,
@@ -103,7 +104,7 @@ pub fn execute(
                 }
             };
             crate::perf::observe(
-                store,
+                perf_sink,
                 request.method.tool_name(),
                 "http",
                 started,
@@ -131,7 +132,7 @@ pub fn execute(
                 max_entries,
             )?;
             crate::perf::observe(
-                store,
+                perf_sink,
                 request.method.tool_name(),
                 "cache_store",
                 started,
@@ -293,6 +294,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(first["cached"], false);
@@ -307,6 +309,7 @@ mod tests {
             1_100,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(second["cached"], true);
@@ -341,6 +344,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(body["items"].as_array().unwrap().len(), 2);
@@ -399,6 +403,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         let videos_req = prepare(Method::Videos, &json!({"id": "abc"}), 5).unwrap();
@@ -412,6 +417,7 @@ mod tests {
             1_001,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
 
@@ -496,6 +502,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(raw["cached"], false);
@@ -519,6 +526,7 @@ mod tests {
             1_001,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(compact["cached"], true);

@@ -292,3 +292,96 @@ Warm `youtube_search` `total` approx-p95 dropped 500 → 50ms because the
 discovery/warmup misses are diluted below the p95 rank at `n=46`; this
 is a sampling artefact, not a fix effect. The 30s client timeouts do not
 affect happy-path latencies.
+
+## 2026-12-19 — batch perf writes (issue #100, `perf-write-batch`)
+
+Before = `perf-harness` (#101) baseline; after = this PR. `n=20` per
+workload (concurrent: 8 workers × 20 rounds), fresh volume per mode,
+`ENABLE_MCP_TRANSCRIPT=1`, `RUST_LOG=yt_rust_mcp=debug`. Server `p95_ms`
+values are approx (histogram-bucket upper bounds); phase `n` includes
+discovery/warmup calls. Change: `perf::observe` pushes a
+`PerfObservation` to a per-call sink and `Store::record_perf_batch`
+writes all phases in one transaction (log lines stay immediate), instead
+of one transaction per phase under the store lock.
+
+### Cold — server `total` (before → after)
+
+| Tool | n (before) | avg_ms | p95_ms | max_ms | n (after) | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|---|---|
+| `youtube_channel_recent` | 21 | 384 | 500 | 538 | 21 | 279 | 500 | 476 |
+| `youtube_channels_list` | 20 | 107 | 250 | 137 | 20 | 79 | 250 | 105 |
+| `youtube_playlist_items_list` | 20 | 127 | 250 | 186 | 20 | 97 | 250 | 135 |
+| `youtube_playlists_list` | 21 | 144 | 250 | 265 | 21 | 98 | 250 | 128 |
+| `youtube_quota_status` | 21 | 0 | 1 | 0 | 21 | 0 | 1 | 0 |
+| `youtube_search` | 23 | 396 | 500 | 499 | 22 | 389 | 500 | 481 |
+| `youtube_transcript` | 21 | 243 | 500 | 399 | 21 | 174 | 250 | 313 |
+| `youtube_videos_list` | 21 | 106 | 250 | 163 | 21 | 77 | 250 | 107 |
+
+### Cold — client-observed latency (before → after)
+
+| Tool | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|
+| `youtube_quota_status` | 11.1 | 12.8 | 13.2 | 10.8 | 11.5 | 11.5 |
+| `youtube_search` | 428.1 | 497.8 | 521.5 | 410.0 | 461.0 | 477.0 |
+| `youtube_videos_list` | 127.1 | 160.8 | 186.3 | 100.1 | 125.1 | 129.5 |
+| `youtube_channels_list` | 128.7 | 156.2 | 158.0 | 102.3 | 125.4 | 127.5 |
+| `youtube_playlists_list` | 157.0 | 181.0 | 181.7 | 123.1 | 155.3 | 160.6 |
+| `youtube_playlist_items_list` | 145.9 | 186.4 | 207.9 | 119.9 | 153.1 | 169.8 |
+| `youtube_channel_recent` | 398.9 | 495.0 | 496.3 | 287.2 | 417.0 | 502.7 |
+| `youtube_transcript` | 244.6 | 340.3 | 420.4 | 193.8 | 227.9 | 228.9 |
+
+### Warm — server `total` (before → after)
+
+| Tool | n (before) | avg_ms | p95_ms | max_ms | n (after) | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|---|---|
+| `youtube_channel_recent` | 22 | 122 | 250 | 413 | 22 | 16 | 50 | 260 |
+| `youtube_channels_list` | 21 | 31 | 50 | 45 | 21 | 0 | 10 | 9 |
+| `youtube_playlist_items_list` | 21 | 37 | 50 | 158 | 21 | 7 | 10 | 143 |
+| `youtube_playlists_list` | 22 | 36 | 50 | 140 | 22 | 5 | 10 | 102 |
+| `youtube_quota_status` | 21 | 0 | 1 | 0 | 21 | 0 | 1 | 0 |
+| `youtube_search` | 23 | 65 | 500 | 481 | 23 | 38 | 500 | 499 |
+| `youtube_transcript` | 22 | 46 | 50 | 327 | 22 | 11 | 10 | 240 |
+| `youtube_videos_list` | 22 | 37 | 50 | 152 | 22 | 4 | 25 | 69 |
+
+### Warm — client-observed latency (before → after)
+
+| Tool | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|
+| `youtube_quota_status` | 10.6 | 11.3 | 11.6 | 11.3 | 13.9 | 14.9 |
+| `youtube_search` | 54.0 | 62.0 | 68.1 | 21.7 | 25.4 | 32.5 |
+| `youtube_videos_list` | 53.1 | 62.7 | 67.5 | 20.0 | 31.5 | 32.7 |
+| `youtube_channels_list` | 52.5 | 59.8 | 69.6 | 19.5 | 22.8 | 32.1 |
+| `youtube_playlists_list` | 53.1 | 59.6 | 62.4 | 20.0 | 30.3 | 32.1 |
+| `youtube_playlist_items_list` | 52.0 | 64.1 | 66.2 | 19.5 | 21.6 | 27.5 |
+| `youtube_channel_recent` | 126.1 | 163.6 | 174.9 | 19.5 | 52.9 | 54.5 |
+| `youtube_transcript` | 55.1 | 60.4 | 69.8 | 21.5 | 24.8 | 32.2 |
+
+### Concurrent — server `total` (before → after, 160 calls per tool)
+
+| Tool | n (before) | avg_ms | p95_ms | max_ms | n (after) | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|---|---|
+| `youtube_channel_recent` | 162 | 765 | 2500 | 1133 | 162 | 167 | 250 | 249 |
+| `youtube_channels_list` | 161 | 407 | 500 | 449 | 161 | 150 | 250 | 175 |
+| `youtube_playlist_items_list` | 161 | 413 | 500 | 464 | 161 | 155 | 250 | 173 |
+| `youtube_quota_status` | 161 | 462 | 1000 | 999 | 161 | 105 | 250 | 175 |
+| `youtube_videos_list` | 162 | 258 | 500 | 436 | 162 | 116 | 250 | 166 |
+
+### Concurrent — client-observed latency (before → after)
+
+| Tool | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|
+| `youtube_quota_status` | 458.9 | 924.0 | 1010.1 | 118.5 | 162.1 | 186.3 |
+| `youtube_videos_list` | 285.9 | 431.9 | 458.0 | 138.7 | 182.4 | 190.8 |
+| `youtube_channels_list` | 432.0 | 461.4 | 471.3 | 172.2 | 190.0 | 198.4 |
+| `youtube_playlist_items_list` | 438.3 | 470.7 | 488.0 | 178.6 | 192.0 | 197.2 |
+| `youtube_channel_recent` | 799.9 | 1062.2 | 1153.0 | 192.3 | 212.1 | 218.8 |
+
+Notes: the per-phase transaction was the dominant warm cost — every
+phase (not just HTTP) was committing under the store lock. Batching
+removes one transaction per phase; warm `total` improves by several
+buckets for every Data API tool and concurrent `store_lock` wait falls
+with it. Remaining approx-p95 movements are one bucket (10 → 25ms) on
+`cache_store`/`http` phases with `n ≤ 3` (discovery/warmup only, not
+sampled calls), and warm `youtube_search` `total` approx-p95 stays at
+500ms because the two discovery/warmup misses sit at the top of the
+histogram in both runs.

@@ -1,6 +1,13 @@
 use std::time::Instant;
 
-use crate::store::Store;
+/// One timed phase, logged immediately by `observe` and persisted in
+/// batch by `Store::record_perf_batch` once the tool call returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerfObservation {
+    pub tool: &'static str,
+    pub phase: &'static str,
+    pub duration_ms: u64,
+}
 
 /// Histogram bucket upper bounds (ms), ascending. Durations above the last
 /// bound fall in bucket `ABOVE_TOP_BUCKET_MS` (-1 sentinel).
@@ -35,13 +42,14 @@ pub fn elapsed_ms(start: Instant) -> u64 {
 
 /// Emit one perf observation: one `debug!`/`warn!` line (message `"perf"`,
 /// fields `event="perf"`, `tool`, `phase`, `duration_ms`, plus `cached` and
-/// `bypass_cache`) and one persisted aggregate via `Store::record_perf`
-/// (errors swallowed: telemetry never fails a tool call). `warn!` iff
+/// `bypass_cache`) and push a `PerfObservation` onto `sink` for batched
+/// persistence via `Store::record_perf_batch` (flush errors are swallowed
+/// at the call site: telemetry never fails a tool call). `warn!` iff
 /// `duration_ms > slow_threshold_ms(phase)`.
 pub fn observe(
-    store: &Store,
-    tool: &str,
-    phase: &str,
+    sink: &mut Vec<PerfObservation>,
+    tool: &'static str,
+    phase: &'static str,
     started: Instant,
     cached: Option<bool>,
     bypass_cache: bool,
@@ -68,7 +76,11 @@ pub fn observe(
             "perf"
         );
     }
-    let _ = store.record_perf(tool, phase, duration_ms);
+    sink.push(PerfObservation {
+        tool,
+        phase,
+        duration_ms,
+    });
 }
 
 #[cfg(test)]
@@ -99,5 +111,21 @@ mod tests {
     #[test]
     fn elapsed_ms_is_non_negative() {
         assert!(elapsed_ms(Instant::now()) < 60_000);
+    }
+
+    #[test]
+    fn observe_pushes_one_observation_to_sink() {
+        let mut sink = Vec::new();
+        observe(
+            &mut sink,
+            "youtube_search",
+            "cache_lookup",
+            Instant::now(),
+            Some(true),
+            false,
+        );
+        assert_eq!(sink.len(), 1);
+        assert_eq!(sink[0].tool, "youtube_search");
+        assert_eq!(sink[0].phase, "cache_lookup");
     }
 }

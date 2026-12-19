@@ -32,6 +32,7 @@ pub fn execute(
     now: i64,
     today: &str,
     max_entries: i64,
+    perf_sink: &mut Vec<crate::perf::PerfObservation>,
 ) -> Result<Value, ToolError> {
     validate_video_id(video_id)?;
     let format = parse_format(format)?;
@@ -43,7 +44,7 @@ pub fn execute(
         let started = Instant::now();
         let body = store.get_fresh(&key, now)?;
         crate::perf::observe(
-            store,
+            perf_sink,
             "youtube_transcript",
             "cache_lookup",
             started,
@@ -85,7 +86,7 @@ pub fn execute(
             Ok(v) => v,
             Err(e) => {
                 crate::perf::observe(
-                    store,
+                    perf_sink,
                     "youtube_transcript",
                     "transcript_player",
                     started,
@@ -96,7 +97,7 @@ pub fn execute(
             }
         };
         crate::perf::observe(
-            store,
+            perf_sink,
             "youtube_transcript",
             "transcript_player",
             started,
@@ -110,7 +111,7 @@ pub fn execute(
             Ok(v) => v,
             Err(e) => {
                 crate::perf::observe(
-                    store,
+                    perf_sink,
                     "youtube_transcript",
                     "transcript_timedtext",
                     started,
@@ -121,7 +122,7 @@ pub fn execute(
             }
         };
         crate::perf::observe(
-            store,
+            perf_sink,
             "youtube_transcript",
             "transcript_timedtext",
             started,
@@ -131,7 +132,7 @@ pub fn execute(
         let started = Instant::now();
         let cues = parse_timedtext(&body)?;
         crate::perf::observe(
-            store,
+            perf_sink,
             "youtube_transcript",
             "transcript_parse",
             started,
@@ -158,7 +159,7 @@ pub fn execute(
             max_entries,
         )?;
         crate::perf::observe(
-            store,
+            perf_sink,
             "youtube_transcript",
             "cache_store",
             started,
@@ -178,7 +179,7 @@ pub fn execute(
         default_max_inline_chars,
     )?;
     crate::perf::observe(
-        store,
+        perf_sink,
         "youtube_transcript",
         "transcript_render",
         started,
@@ -507,6 +508,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         let second = execute(
@@ -523,6 +525,7 @@ mod tests {
             1_100,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(first["format"], "text");
@@ -576,6 +579,7 @@ mod tests {
             t0,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(initial["cached"], false);
@@ -605,6 +609,7 @@ mod tests {
             t0 + ONE_DAY + 1,
             "2026-11-02",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(past_24h["cached"], true);
@@ -634,6 +639,7 @@ mod tests {
             t0 + 29 * ONE_DAY,
             "2026-11-30",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(day_29["cached"], true);
@@ -663,6 +669,7 @@ mod tests {
             t0 + THIRTY_DAYS - 1,
             "2026-12-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(just_before_expiry["cached"], true);
@@ -692,6 +699,7 @@ mod tests {
             t0 + THIRTY_DAYS,
             "2026-12-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(at_expiry["cached"], false);
@@ -730,6 +738,7 @@ mod tests {
             t0,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(first["cached"], false);
@@ -761,6 +770,7 @@ mod tests {
             t_refresh,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(refreshed["cached"], false);
@@ -791,6 +801,7 @@ mod tests {
             t0 + THIRTY_DAYS,
             "2026-12-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(after_rewrite["cached"], true);
@@ -821,6 +832,7 @@ mod tests {
             t_refresh + THIRTY_DAYS,
             "2026-12-06",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(after_rewritten_expiry["cached"], false);
@@ -857,6 +869,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert!(matches!(err, ToolError::BrowserTokenRequired));
@@ -884,6 +897,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert!(matches!(err, ToolError::QuotaExhausted { .. }));
@@ -913,6 +927,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(page1["cached"], false);
@@ -942,6 +957,7 @@ mod tests {
             1_001,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(page2["cached"], true);
@@ -986,6 +1002,7 @@ mod tests {
             1_000,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(windowed["text"], "second line\n");
@@ -1008,6 +1025,7 @@ mod tests {
             1_001,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(capped["truncated"], true);
@@ -1030,6 +1048,7 @@ mod tests {
             1_002,
             "2026-11-01",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(uncapped["truncated"], false);
@@ -1072,6 +1091,7 @@ mod tests {
                 1_000,
                 "2026-11-01",
                 10_000,
+                &mut Vec::new(),
             )
             .unwrap_err();
             assert!(matches!(err, ToolError::InvalidParam { .. }), "{err:?}");
