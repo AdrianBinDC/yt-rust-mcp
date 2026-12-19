@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod error;
 pub mod http;
 pub mod mcp_prompts;
+pub mod perf;
 pub mod prompts;
 pub mod resources;
 pub mod server;
@@ -14,6 +15,7 @@ pub mod transport_opts;
 pub mod youtube;
 
 /// Default log filter is quiet (`warn`). Hot-path decision lines are `debug!` only.
+/// Slow perf phases warn! even under the default filter; detailed perf lines are `debug!` only.
 ///
 /// Opt in: `RUST_LOG=yt_rust_mcp=debug` (stderr). Off unless set — never enable by
 /// default. Debug logs are metadata only (tool, cache hit/miss, quota counter, ids).

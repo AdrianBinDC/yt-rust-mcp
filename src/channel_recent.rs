@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use std::time::Instant;
 
 pub const DEFAULT_MAX_RESULTS: u32 = 10;
 pub const MIN_MAX_RESULTS: u32 = 1;
@@ -244,6 +245,7 @@ pub fn execute_channel_recent(
         }),
     };
     let channel_req = prepare(Method::Channels, &channel_args, max_pages_hard_cap)?;
+    let started = Instant::now();
     let channel_resp = execute(
         store,
         http,
@@ -255,6 +257,14 @@ pub fn execute_channel_recent(
         today,
         max_entries,
     )?;
+    crate::perf::observe(
+        store,
+        "youtube_channel_recent",
+        "channel_resolve",
+        started,
+        channel_resp["cached"].as_bool(),
+        request.bypass_cache,
+    );
     all_cached &= channel_resp["cached"].as_bool().unwrap_or(false);
 
     let channel_item = channel_resp
@@ -307,6 +317,7 @@ pub fn execute_channel_recent(
             pl_args["page_token"] = json!(token);
         }
         let pl_req = prepare(Method::PlaylistItems, &pl_args, max_pages_hard_cap)?;
+        let started = Instant::now();
         let pl_resp = execute(
             store,
             http,
@@ -318,6 +329,14 @@ pub fn execute_channel_recent(
             today,
             max_entries,
         )?;
+        crate::perf::observe(
+            store,
+            "youtube_channel_recent",
+            "playlist_page",
+            started,
+            pl_resp["cached"].as_bool(),
+            request.bypass_cache,
+        );
         all_cached &= pl_resp["cached"].as_bool().unwrap_or(false);
 
         let items = pl_resp
@@ -404,6 +423,7 @@ pub fn execute_channel_recent(
             "bypass_cache": request.bypass_cache,
         });
         let vid_req = prepare(Method::Videos, &vid_args, max_pages_hard_cap)?;
+        let started = Instant::now();
         let resp = execute(
             store,
             http,
@@ -415,6 +435,14 @@ pub fn execute_channel_recent(
             today,
             max_entries,
         )?;
+        crate::perf::observe(
+            store,
+            "youtube_channel_recent",
+            "video_details",
+            started,
+            resp["cached"].as_bool(),
+            request.bypass_cache,
+        );
         all_cached &= resp["cached"].as_bool().unwrap_or(false);
         Some(resp)
     } else {

@@ -3,6 +3,7 @@ use crate::error::ToolError;
 use crate::store::Store;
 use crate::youtube::{cache_key, ttl_seconds, CallRequest, Method, YoutubeHttp};
 use serde_json::{json, Value};
+use std::time::Instant;
 
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
@@ -40,7 +41,18 @@ pub fn execute(
         let cached_body = if request.bypass_cache {
             None
         } else {
-            store.get_fresh(&key, now)?
+            let started = Instant::now();
+            let result = store.get_fresh(&key, now);
+            let body = result?;
+            crate::perf::observe(
+                store,
+                request.method.tool_name(),
+                "cache_lookup",
+                started,
+                Some(body.is_some()),
+                request.bypass_cache,
+            );
+            body
         };
         let body = if let Some(text) = cached_body {
             tracing::debug!(
@@ -50,7 +62,17 @@ pub fn execute(
                 cache_hit = true,
                 "data api page"
             );
-            serde_json::from_str(&text).map_err(|e| ToolError::Store(e.to_string()))?
+            let started = Instant::now();
+            let parsed = serde_json::from_str(&text).map_err(|e| ToolError::Store(e.to_string()));
+            crate::perf::observe(
+                store,
+                request.method.tool_name(),
+                "parse",
+                started,
+                Some(true),
+                request.bypass_cache,
+            );
+            parsed?
         } else {
             all_cached = false;
             if !store.can_spend(request.method.counter(), 1, budget, today)? {
@@ -70,7 +92,29 @@ pub fn execute(
                 cache_hit = false,
                 "data api page"
             );
-            let live = http.get(request.method, &page_query)?;
+            let started = Instant::now();
+            let live = match http.get(request.method, &page_query) {
+                Ok(v) => v,
+                Err(e) => {
+                    crate::perf::observe(
+                        store,
+                        request.method.tool_name(),
+                        "http",
+                        started,
+                        Some(false),
+                        request.bypass_cache,
+                    );
+                    return Err(e);
+                }
+            };
+            crate::perf::observe(
+                store,
+                request.method.tool_name(),
+                "http",
+                started,
+                Some(false),
+                request.bypass_cache,
+            );
             if live.get("error").is_some() {
                 let status = live
                     .pointer("/error/code")
@@ -83,6 +127,7 @@ pub fn execute(
                 );
                 return Err(ToolError::from_google_body(status, &live.to_string()));
             }
+            let started = Instant::now();
             store.put(
                 &key,
                 &live.to_string(),
@@ -90,6 +135,14 @@ pub fn execute(
                 now,
                 max_entries,
             )?;
+            crate::perf::observe(
+                store,
+                request.method.tool_name(),
+                "cache_store",
+                started,
+                Some(false),
+                request.bypass_cache,
+            );
             live
         };
 

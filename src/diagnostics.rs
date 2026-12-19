@@ -3,7 +3,9 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::store::{QuotaStatus, StoredMetrics, LARGE_PAYLOAD_THRESHOLD_BYTES};
+use crate::store::{
+    PerfHistogramRaw, PerfMetricRaw, QuotaStatus, StoredMetrics, LARGE_PAYLOAD_THRESHOLD_BYTES,
+};
 
 /// Aggregate call, cache, and payload-size telemetry for one MCP tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -41,6 +43,22 @@ pub struct Recommendation {
     pub remediation: String,
 }
 
+/// Latency aggregate for one `(tool, phase)` pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PerfMetric {
+    pub tool: String,
+    pub phase: String,
+    pub count: i64,
+    pub avg_ms: i64,
+    pub max_ms: i64,
+    /// Approximate percentile: upper bound (ms) of the smallest histogram bucket
+    /// whose cumulative count reaches the percentile; `max_ms` for the overflow bucket.
+    pub p50_ms: i64,
+    pub p95_ms: i64,
+    /// Count of observations above `crate::perf::slow_threshold_ms(phase)`.
+    pub slow_calls: i64,
+}
+
 /// Structured output returned by `youtube_diagnostics` and `youtube://diagnostics`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct DiagnosticsReport {
@@ -50,6 +68,7 @@ pub struct DiagnosticsReport {
     pub large_payload_threshold_bytes: usize,
     pub tools: Vec<ToolMetric>,
     pub errors: Vec<ErrorMetric>,
+    pub perf: Vec<PerfMetric>,
     pub recommendations: Vec<Recommendation>,
 }
 
@@ -99,6 +118,8 @@ pub fn build_diagnostics_report(
         })
         .collect();
 
+    let perf = build_perf_metrics(&metrics.perf, &metrics.perf_histograms);
+
     let mut recommendations = Vec::new();
     collect_quota_recommendations(&quota, &mut recommendations);
     collect_cache_recommendations(&quota, metrics.cache_evictions, &mut recommendations);
@@ -108,6 +129,7 @@ pub fn build_diagnostics_report(
         &mut recommendations,
     );
     collect_error_recommendations(&errors, &mut recommendations);
+    collect_perf_recommendations(&perf, &mut recommendations);
 
     DiagnosticsReport {
         quota_day: quota.quota_day.clone(),
@@ -116,7 +138,100 @@ pub fn build_diagnostics_report(
         large_payload_threshold_bytes: LARGE_PAYLOAD_THRESHOLD_BYTES,
         tools,
         errors,
+        perf,
         recommendations,
+    }
+}
+
+fn build_perf_metrics(
+    perf_rows: &[PerfMetricRaw],
+    histogram_rows: &[PerfHistogramRaw],
+) -> Vec<PerfMetric> {
+    perf_rows
+        .iter()
+        .map(|p| {
+            let hist: Vec<(i64, i64)> = histogram_rows
+                .iter()
+                .filter(|h| h.tool == p.tool && h.phase == p.phase)
+                .map(|h| (h.bucket_ms, h.count))
+                .collect();
+            let threshold = crate::perf::slow_threshold_ms(&p.phase) as i64;
+            let slow_calls: i64 = hist
+                .iter()
+                .filter(|(bucket, _)| {
+                    *bucket == crate::perf::ABOVE_TOP_BUCKET_MS || *bucket > threshold
+                })
+                .map(|(_, count)| *count)
+                .sum();
+            PerfMetric {
+                tool: p.tool.clone(),
+                phase: p.phase.clone(),
+                count: p.count,
+                avg_ms: if p.count > 0 { p.total_ms / p.count } else { 0 },
+                max_ms: p.max_ms,
+                p50_ms: percentile_ms(&hist, p.count, 50, p.max_ms),
+                p95_ms: percentile_ms(&hist, p.count, 95, p.max_ms),
+                slow_calls,
+            }
+        })
+        .collect()
+}
+
+fn percentile_ms(hist: &[(i64, i64)], count: i64, pct: i64, max_ms: i64) -> i64 {
+    if hist.is_empty() || count <= 0 {
+        return max_ms;
+    }
+    let threshold = ((pct * count) + 99) / 100;
+    let mut cumulative: i64 = 0;
+    for (bucket, bucket_count) in hist {
+        cumulative += *bucket_count;
+        if cumulative >= threshold {
+            return if *bucket == crate::perf::ABOVE_TOP_BUCKET_MS {
+                max_ms
+            } else {
+                *bucket
+            };
+        }
+    }
+    max_ms
+}
+
+fn collect_perf_recommendations(perf: &[PerfMetric], out: &mut Vec<Recommendation>) {
+    for p in perf {
+        let evidence = format!(
+            "p95_ms={} avg_ms={} max_ms={} count={}",
+            p.p95_ms, p.avg_ms, p.max_ms, p.count
+        );
+        match p.phase.as_str() {
+            "http" | "transcript_player" | "transcript_timedtext" if p.p95_ms >= 2_000 => {
+                out.push(Recommendation {
+                    severity: "warn".into(),
+                    category: "performance".into(),
+                    title: format!("Slow upstream calls on {} ({})", p.tool, p.phase),
+                    evidence,
+                    remediation: "Check network/upstream latency; prefer cache hits (omit bypass_cache) and lower max_pages/max_results so fewer live calls are needed.".into(),
+                });
+            }
+            "total" if p.p95_ms >= 1_000 => {
+                out.push(Recommendation {
+                    severity: "warn".into(),
+                    category: "performance".into(),
+                    title: format!("Slow end-to-end calls on {}", p.tool),
+                    evidence,
+                    remediation: "Compare phase timings in diagnostics (http vs cache_lookup vs store_lock) to locate the bottleneck before changing TTLs or budgets.".into(),
+                });
+            }
+            "store_lock" | "cache_lookup" | "cache_store" if p.p95_ms >= 50 => {
+                out.push(Recommendation {
+                    severity: "info".into(),
+                    category: "performance".into(),
+                    title: format!("SQLite contention or slow cache access on {}", p.tool),
+                    evidence,
+                    remediation: "A single SQLite connection is serialized; reduce concurrent tool calls or raise sqlite_page_cache_kib in config/default.toml.".into(),
+                });
+            }
+            _ => {}
+        }
     }
 }
 
@@ -253,8 +368,8 @@ fn collect_error_recommendations(errors: &[ErrorMetric], out: &mut Vec<Recommend
 mod tests {
     use super::*;
     use crate::store::{
-        CacheStatus, CounterStatus, CountersStatus, ErrorMetricRaw, QuotaStatus, ToolMetricRaw,
-        TranscriptCounterStatus,
+        CacheStatus, CounterStatus, CountersStatus, ErrorMetricRaw, PerfHistogramRaw,
+        PerfMetricRaw, QuotaStatus, ToolMetricRaw, TranscriptCounterStatus,
     };
 
     fn sample_quota() -> QuotaStatus {
@@ -289,6 +404,7 @@ mod tests {
     fn healthy_baseline_produces_no_recommendations() {
         let report = build_diagnostics_report(sample_quota(), StoredMetrics::default(), None);
         assert!(report.recommendations.is_empty());
+        assert!(report.perf.is_empty());
         assert_eq!(report.cache_evictions, 0);
         assert_eq!(
             report.large_payload_threshold_bytes,
@@ -332,6 +448,8 @@ mod tests {
                 count: 2,
             }],
             cache_evictions: 3,
+            perf: Vec::new(),
+            perf_histograms: Vec::new(),
         };
 
         let report = build_diagnostics_report(quota, metrics, None);
@@ -371,6 +489,8 @@ mod tests {
             }],
             errors: Vec::new(),
             cache_evictions: 0,
+            perf: Vec::new(),
+            perf_histograms: Vec::new(),
         };
         let report = build_diagnostics_report(sample_quota(), metrics, None);
         assert!(report.recommendations.is_empty());
@@ -388,6 +508,8 @@ mod tests {
             }],
             errors: Vec::new(),
             cache_evictions: 0,
+            perf: Vec::new(),
+            perf_histograms: Vec::new(),
         };
         let large_report = build_diagnostics_report(sample_quota(), large_metrics, None);
         assert_eq!(large_report.recommendations.len(), 1);
@@ -395,5 +517,106 @@ mod tests {
         assert!(large_report.recommendations[0]
             .remediation
             .contains("lower max_results"));
+    }
+
+    #[test]
+    fn perf_percentiles_and_slow_calls_from_histograms() {
+        let metrics = StoredMetrics {
+            tools: Vec::new(),
+            errors: Vec::new(),
+            cache_evictions: 0,
+            perf: vec![PerfMetricRaw {
+                tool: "youtube_search".into(),
+                phase: "http".into(),
+                count: 100,
+                total_ms: 50_000,
+                max_ms: 1000,
+            }],
+            perf_histograms: vec![
+                PerfHistogramRaw {
+                    tool: "youtube_search".into(),
+                    phase: "http".into(),
+                    bucket_ms: 25,
+                    count: 50,
+                },
+                PerfHistogramRaw {
+                    tool: "youtube_search".into(),
+                    phase: "http".into(),
+                    bucket_ms: 100,
+                    count: 40,
+                },
+                PerfHistogramRaw {
+                    tool: "youtube_search".into(),
+                    phase: "http".into(),
+                    bucket_ms: 1000,
+                    count: 10,
+                },
+            ],
+        };
+        let report = build_diagnostics_report(sample_quota(), metrics, None);
+        assert_eq!(report.perf.len(), 1);
+        assert_eq!(report.perf[0].p50_ms, 25);
+        assert_eq!(report.perf[0].p95_ms, 1000);
+        assert_eq!(report.perf[0].avg_ms, 500);
+        assert_eq!(report.perf[0].max_ms, 1000);
+        // http threshold is 2000ms: no bucket exceeds it.
+        assert_eq!(report.perf[0].slow_calls, 0);
+    }
+
+    #[test]
+    fn perf_recommendations_fire_for_slow_http_and_store_lock() {
+        let metrics = StoredMetrics {
+            tools: Vec::new(),
+            errors: Vec::new(),
+            cache_evictions: 0,
+            perf: vec![
+                PerfMetricRaw {
+                    tool: "youtube_search".into(),
+                    phase: "http".into(),
+                    count: 10,
+                    total_ms: 30_000,
+                    max_ms: 5000,
+                },
+                PerfMetricRaw {
+                    tool: "youtube_search".into(),
+                    phase: "store_lock".into(),
+                    count: 10,
+                    total_ms: 1000,
+                    max_ms: 200,
+                },
+            ],
+            perf_histograms: vec![
+                PerfHistogramRaw {
+                    tool: "youtube_search".into(),
+                    phase: "http".into(),
+                    bucket_ms: 5000,
+                    count: 10,
+                },
+                PerfHistogramRaw {
+                    tool: "youtube_search".into(),
+                    phase: "store_lock".into(),
+                    bucket_ms: 100,
+                    count: 10,
+                },
+            ],
+        };
+        let report = build_diagnostics_report(sample_quota(), metrics, None);
+        let perf_recs: Vec<&Recommendation> = report
+            .recommendations
+            .iter()
+            .filter(|r| r.category == "performance")
+            .collect();
+        assert_eq!(perf_recs.len(), 2, "{:?}", report.recommendations);
+        assert_eq!(perf_recs[0].severity, "warn");
+        assert!(perf_recs[0].title.contains("Slow upstream calls"));
+        assert_eq!(perf_recs[1].severity, "info");
+        assert!(perf_recs[1].title.contains("SQLite contention"));
+        // store_lock p95 is bucket 100, above its 50ms threshold: all 10 slow.
+        let lock = report
+            .perf
+            .iter()
+            .find(|p| p.phase == "store_lock")
+            .unwrap();
+        assert_eq!(lock.slow_calls, 10);
     }
 }
