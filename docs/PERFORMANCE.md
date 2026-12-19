@@ -428,3 +428,44 @@ uncapped first-page path — and is pinned by the new
 `uncapped_first_page_reports_total_as_full_render` unit test. Not
 measured for long transcripts; expect the saving to grow with cue
 count.
+
+## 2026-12-19 — `store_hold` instrumentation (issue #100, `store-hold-phase`)
+
+Measurement only. Added `store_hold` (lock-acquired → `record_tool_call`
+complete, success path) to `run`/`run_channel_recent`/`run_transcript`
+and to the diagnostics `store_lock` recommendation arm. Concurrency
+probe: warm volume, 8 workers × 20 rounds per tool (160 calls per tool),
+no `search` (quota day exhausted for search; probe uses cached IDs
+locally). Before = #101 concurrent baseline; after = this PR
+(`store_lock`/`store_hold` only; client latency also shown).
+
+### Concurrent — server phases (before → after)
+
+| Tool | Phase | n (before) | avg_ms | p95_ms | max_ms | n (after) | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|---|---|---|
+| `youtube_channel_recent` | `store_lock` | 162 | 652 | 1000 | 1026 | 161 | 239 | 500 | 275 |
+| `youtube_channel_recent` | `store_hold` | — | — | — | — | 161 | 25 | 50 | 244 |
+| `youtube_channels_list` | `store_lock` | 161 | 374 | 500 | 409 | 161 | 221 | 250 | 243 |
+| `youtube_channels_list` | `store_hold` | — | — | — | — | 161 | 21 | 50 | 121 |
+| `youtube_playlist_items_list` | `store_lock` | 161 | 379 | 500 | 429 | 161 | 227 | 250 | 249 |
+| `youtube_playlist_items_list` | `store_hold` | — | — | — | — | 161 | 22 | 50 | 152 |
+| `youtube_videos_list` | `store_lock` | 162 | 224 | 500 | 406 | 161 | 155 | 250 | 247 |
+| `youtube_videos_list` | `store_hold` | — | — | — | — | 161 | 22 | 50 | 120 |
+
+### Concurrent — client-observed latency, lock probe (before → after)
+
+| Tool | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|
+| `youtube_quota_status` | 458.9 | 924.0 | 1010.1 | 157.5 | 239.6 | 277.4 |
+| `youtube_videos_list` | 285.9 | 431.9 | 458.0 | 190.2 | 271.0 | 283.1 |
+| `youtube_channels_list` | 432.0 | 461.4 | 471.3 | 257.8 | 270.6 | 275.4 |
+| `youtube_playlist_items_list` | 438.3 | 470.7 | 488.0 | 264.8 | 275.3 | 282.4 |
+| `youtube_channel_recent` | 799.9 | 1062.2 | 1153.0 | 276.1 | 298.8 | 308.7 |
+
+Gate for step 8 (`lock-across-http`): `store_hold` p95 dominating
+`store_lock`. **Not met** — `store_hold` approx-p95 is 50ms for every
+tool while `store_lock` approx-p95 is 250–500ms (acquisition queueing
+behind ~20ms warm holds, not hold time itself). Step 8 is skipped per
+the plan; the lock is not restructured. (The large client-latency drop
+vs. the #101 baseline is the #104 perf-batching effect, already
+recorded.)

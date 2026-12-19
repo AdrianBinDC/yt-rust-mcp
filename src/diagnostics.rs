@@ -221,7 +221,7 @@ fn collect_perf_recommendations(perf: &[PerfMetric], out: &mut Vec<Recommendatio
                     remediation: "Compare phase timings in diagnostics (http vs cache_lookup vs store_lock) to locate the bottleneck before changing TTLs or budgets.".into(),
                 });
             }
-            "store_lock" | "cache_lookup" | "cache_store" if p.p95_ms >= 50 => {
+            "store_lock" | "store_hold" | "cache_lookup" | "cache_store" if p.p95_ms >= 50 => {
                 out.push(Recommendation {
                     severity: "info".into(),
                     category: "performance".into(),
