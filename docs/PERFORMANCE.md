@@ -385,3 +385,46 @@ with it. Remaining approx-p95 movements are one bucket (10 → 25ms) on
 sampled calls), and warm `youtube_search` `total` approx-p95 stays at
 500ms because the two discovery/warmup misses sit at the top of the
 histogram in both runs.
+
+## 2026-12-19 — transcript render once (issue #100, `transcript-render-once`)
+
+Before = main (with #104 batching); after = this PR. Isolated A/B on
+`youtube_transcript` only (fresh volume per build; `n=20` cold
+`bypass_cache: true` then `n=20` warm hits on the same container).
+`p95_ms` values are approx (histogram-bucket upper bounds). Change:
+uncapped first-page calls reuse the single `render_chunk` result for
+`total_char_count` instead of rendering the whole window a second time
+for the count; capped/cursor calls unchanged.
+
+### Cold — client-observed latency (before → after)
+
+|  | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|
+| `youtube_transcript` | 204.3 | 261.0 | 261.1 | 214.0 | 276.4 | 342.4 |
+
+### Cold — server phases (before → after)
+
+| Phase | n | avg_ms | p95_ms | max_ms | n | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|---|---|
+| `cache_store` | 20 | 5 | 25 | 25 | 20 | 5 | 25 | 21 |
+| `store_lock` | 20 | 0 | 1 | 0 | 20 | 0 | 1 | 0 |
+| `total` | 20 | 175 | 250 | 240 | 20 | 197 | 250 | 318 |
+| `transcript_parse` | 20 | 1 | 5 | 2 | 20 | 1 | 5 | 2 |
+| `transcript_player` | 20 | 96 | 250 | 134 | 20 | 99 | 250 | 152 |
+| `transcript_render` | 20 | 0 | 1 | 0 | 20 | 0 | 1 | 0 |
+| `transcript_timedtext` | 20 | 60 | 100 | 110 | 20 | 78 | 250 | 115 |
+
+### Warm — client-observed latency (before → after)
+
+|  | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|---|
+| `youtube_transcript` | 21.4 | 24.9 | 28.9 | 21.9 | 25.0 | 27.5 |
+
+Notes: this transcript renders in <1ms, so `transcript_render` is 0ms
+before and after and live `total` is dominated by HTTP (differences are
+network noise, within one histogram bucket on every phase). The speedup
+is by construction only — one full-window render instead of two on the
+uncapped first-page path — and is pinned by the new
+`uncapped_first_page_reports_total_as_full_render` unit test. Not
+measured for long transcripts; expect the saving to grow with cue
+count.

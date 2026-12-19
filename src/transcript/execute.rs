@@ -250,9 +250,17 @@ fn response(
         });
     }
 
-    let total_char_count = render(format, &windowed).chars().count();
     let cap = slice.max_chars.or(default_max_inline_chars);
+    // Uncapped first page: `render_chunk` renders the whole window once,
+    // so reuse it for `total_char_count` instead of rendering twice.
+    // Capped/cursor calls keep the two-step path: `total_char_count` must
+    // reflect the whole window, not just the emitted chunk.
     let (rendered, cue_count, next_idx) = render_chunk(format, &windowed, start_cue_idx, cap);
+    let total_char_count = if cap.is_none() && start_cue_idx == 0 {
+        rendered.chars().count()
+    } else {
+        render(format, &windowed).chars().count()
+    };
     let char_count = rendered.chars().count();
     let truncated = next_idx < windowed.len();
     let next_cursor = if truncated {
@@ -486,6 +494,35 @@ mod tests {
                 .as_nanos()
         ));
         Store::open(&path, 2048).unwrap()
+    }
+
+    #[test]
+    fn uncapped_first_page_reports_total_as_full_render() {
+        let store = store();
+        let http = FakeHttp {
+            calls: AtomicUsize::new(0),
+        };
+        let out = execute(
+            &store,
+            &http,
+            "abcdefghijk",
+            None,
+            Some("text"),
+            false,
+            &TranscriptSlice::default(),
+            None,
+            THIRTY_DAYS,
+            200,
+            1_000,
+            "2026-11-01",
+            10_000,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let text = out["text"].as_str().unwrap();
+        assert_eq!(out["total_char_count"], text.chars().count());
+        assert_eq!(out["char_count"], text.chars().count());
+        assert_eq!(out["truncated"], false);
     }
 
     #[test]
