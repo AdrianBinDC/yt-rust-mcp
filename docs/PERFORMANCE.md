@@ -234,6 +234,7 @@ Notes: even warm cache hits serialize — `store_lock` approx-p95 is
 acquisition wait against the lock held across the whole `run*`, not
 HTTP. `store_hold` instrumentation (issue #100 step 7) will split
 acquisition wait from hold time.
+
 ## 2026-12-19 — single quota debit + HTTP timeout (issue #100, `quota-and-timeout`)
 
 After-numbers for `youtube_search` and `youtube_transcript` only (the two
@@ -265,7 +266,7 @@ bucket vs. baseline — met (see notes).
 | `youtube_transcript` | `transcript_render` | 42 | 0 | 1 | 0 |
 | `youtube_transcript` | `transcript_timedtext` | 41 | 61 | 100 | 197 |
 
-### Warm (one unmeasured warmup pass, then `n=20` cache hits)
+### Warm, after (one unmeasured warmup pass, then `n=20` cache hits)
 
 | Tool | Phase | n | avg_ms | p95_ms | max_ms |
 |---|---|---|---|---|---|
