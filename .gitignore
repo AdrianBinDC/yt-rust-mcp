@@ -24,3 +24,6 @@ Cargo.lock.bak
 # Local agent session scratch and design drafts (not for the public repo)
 .superpowers/
 docs/superpowers/
+
+# Local performance shake-down raw results (may contain discovered IDs)
+perf-results/
