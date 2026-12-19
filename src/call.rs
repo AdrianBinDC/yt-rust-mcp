@@ -75,14 +75,9 @@ pub fn execute(
             parsed?
         } else {
             all_cached = false;
-            if !store.can_spend(request.method.counter(), 1, budget, today)? {
-                let remaining = store.remaining(request.method.counter(), budget, today)?;
-                return Err(ToolError::QuotaExhausted {
-                    counter: request.method.counter(),
-                    remaining,
-                    cost: 1,
-                });
-            }
+            // Debit before the network call: a failed attempt still costs.
+            // `debit` re-reads spent inside its transaction and returns
+            // `QuotaExhausted` on exhaustion.
             store.debit(request.method.counter(), 1, budget, today)?;
             tracing::debug!(
                 method = request.method.api_name(),
@@ -270,6 +265,16 @@ mod tests {
         }
     }
 
+    fn test_limits() -> crate::store::QuotaLimits {
+        crate::store::QuotaLimits {
+            search_budget: 100,
+            non_search_budget: 10_000,
+            transcript_budget: 200,
+            transcript_enabled: false,
+            max_entries: 10_000,
+        }
+    }
+
     #[test]
     fn second_identical_search_is_cached_and_does_not_debit_again() {
         let path = std::env::temp_dir().join(format!("yt-call-{}.db", std::process::id()));
@@ -307,7 +312,15 @@ mod tests {
         assert_eq!(second["cached"], true);
         assert_eq!(second["kind"], "youtube#searchListResponse");
         assert_eq!(http.hits.lock().unwrap().len(), 1);
-        assert!(store.can_spend("search", 99, 100, "2026-11-01").unwrap());
+        assert_eq!(
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .search
+                .spent,
+            1
+        );
     }
 
     #[test]
@@ -333,8 +346,19 @@ mod tests {
         assert_eq!(body["items"].as_array().unwrap().len(), 2);
         assert!(body.get("nextPageToken").is_none());
         assert_eq!(body["cached"], false);
-        assert!(store.can_spend("search", 98, 100, "2026-11-01").unwrap());
-        assert!(!store.can_spend("search", 99, 100, "2026-11-01").unwrap());
+        assert_eq!(
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .search
+                .spent,
+            2
+        );
+        // Two debits leave exactly 98 of the 100 budget: 98 more succeeds,
+        // one more then fails.
+        store.debit("search", 98, 100, "2026-11-01").unwrap();
+        assert!(store.debit("search", 1, 100, "2026-11-01").is_err());
     }
 
     #[test]
@@ -500,8 +524,13 @@ mod tests {
         assert_eq!(compact["cached"], true);
         assert_eq!(*http.hits.lock().unwrap(), 1);
         assert_eq!(
-            store.remaining("non_search", 10_000, "2026-11-01").unwrap(),
-            9_999
+            store
+                .quota_status("2026-11-01", test_limits())
+                .unwrap()
+                .counters
+                .non_search
+                .spent,
+            1
         );
 
         assert!(compact.get("etag").is_none());

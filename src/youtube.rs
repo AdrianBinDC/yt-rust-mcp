@@ -19,6 +19,7 @@ pub struct ReqwestYoutube {
 impl ReqwestYoutube {
     pub fn new(api_key: String) -> Result<Self, ToolError> {
         let http = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(map_reqwest_error)?;
         Ok(Self { api_key, http })

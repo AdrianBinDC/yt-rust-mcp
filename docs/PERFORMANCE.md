@@ -234,3 +234,60 @@ Notes: even warm cache hits serialize — `store_lock` approx-p95 is
 acquisition wait against the lock held across the whole `run*`, not
 HTTP. `store_hold` instrumentation (issue #100 step 7) will split
 acquisition wait from hold time.
+## 2026-12-19 — single quota debit + HTTP timeout (issue #100, `quota-and-timeout`)
+
+After-numbers for `youtube_search` and `youtube_transcript` only (the two
+paths whose quota pre-check was removed); other tools were run by the
+harness but are not re-recorded here. Baseline is the
+`perf-harness` PR (#101) cold/warm `n=20` run from commit `b47acaf`.
+Docker image `yt-rust-mcp:local`, HTTP transport, fresh cache volume per
+mode, `ENABLE_MCP_TRANSCRIPT=1`, `RUST_LOG=yt_rust_mcp=debug`. `p95_ms`
+values are approx (histogram-bucket upper bounds). Phase `n` includes
+discovery/warmup calls. Gate: no phase `p95_ms` worse than one histogram
+bucket vs. baseline — met (see notes).
+
+### Cold (`bypass_cache: true`)
+
+| Tool | Phase | n | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|
+| `youtube_search` | `cache_lookup` | 5 | 6 | 25 | 11 |
+| `youtube_search` | `cache_store` | 42 | 7 | 25 | 11 |
+| `youtube_search` | `http` | 42 | 350 | 500 | 463 |
+| `youtube_search` | `parse` | 3 | 0 | 1 | 0 |
+| `youtube_search` | `store_lock` | 45 | 0 | 1 | 0 |
+| `youtube_search` | `total` | 45 | 387 | 500 | 513 |
+| `youtube_transcript` | `cache_lookup` | 2 | 4 | 10 | 9 |
+| `youtube_transcript` | `cache_store` | 41 | 2 | 10 | 11 |
+| `youtube_transcript` | `store_lock` | 42 | 0 | 1 | 0 |
+| `youtube_transcript` | `total` | 42 | 234 | 500 | 399 |
+| `youtube_transcript` | `transcript_parse` | 41 | 1 | 5 | 2 |
+| `youtube_transcript` | `transcript_player` | 41 | 96 | 250 | 151 |
+| `youtube_transcript` | `transcript_render` | 42 | 0 | 1 | 0 |
+| `youtube_transcript` | `transcript_timedtext` | 41 | 61 | 100 | 197 |
+
+### Warm (one unmeasured warmup pass, then `n=20` cache hits)
+
+| Tool | Phase | n | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|
+| `youtube_search` | `cache_lookup` | 46 | 1 | 10 | 10 |
+| `youtube_search` | `cache_store` | 2 | 11 | 25 | 12 |
+| `youtube_search` | `http` | 2 | 342 | 500 | 399 |
+| `youtube_search` | `parse` | 44 | 0 | 1 | 0 |
+| `youtube_search` | `store_lock` | 46 | 0 | 1 | 0 |
+| `youtube_search` | `total` | 46 | 49 | 50 | 481 |
+| `youtube_transcript` | `cache_lookup` | 44 | 1 | 10 | 10 |
+| `youtube_transcript` | `cache_store` | 1 | 11 | 25 | 11 |
+| `youtube_transcript` | `store_lock` | 44 | 0 | 1 | 0 |
+| `youtube_transcript` | `total` | 44 | 38 | 50 | 327 |
+| `youtube_transcript` | `transcript_parse` | 1 | 2 | 5 | 2 |
+| `youtube_transcript` | `transcript_player` | 1 | 139 | 250 | 139 |
+| `youtube_transcript` | `transcript_render` | 44 | 0 | 1 | 0 |
+| `youtube_transcript` | `transcript_timedtext` | 1 | 80 | 100 | 80 |
+
+Notes: cold `youtube_search` `cache_lookup` approx-p95 moved one bucket
+(10 → 25ms) — within the one-bucket no-regression gate, and the removed
+reads are below histogram resolution at this sample size as expected.
+Warm `youtube_search` `total` approx-p95 dropped 500 → 50ms because the
+discovery/warmup misses are diluted below the p95 rank at `n=46`; this
+is a sampling artefact, not a fix effect. The 30s client timeouts do not
+affect happy-path latencies.
