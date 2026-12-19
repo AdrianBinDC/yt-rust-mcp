@@ -396,7 +396,7 @@ uncapped first-page calls reuse the single `render_chunk` result for
 `total_char_count` instead of rendering the whole window a second time
 for the count; capped/cursor calls unchanged.
 
-### Cold — client-observed latency (before → after)
+### Cold — client-observed latency, transcript only (before → after)
 
 |  | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
 |---|---|---|---|---|---|---|
@@ -414,7 +414,7 @@ for the count; capped/cursor calls unchanged.
 | `transcript_render` | 20 | 0 | 1 | 0 | 20 | 0 | 1 | 0 |
 | `transcript_timedtext` | 20 | 60 | 100 | 110 | 20 | 78 | 250 | 115 |
 
-### Warm — client-observed latency (before → after)
+### Warm — client-observed latency, transcript only (before → after)
 
 |  | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
 |---|---|---|---|---|---|---|
