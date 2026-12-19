@@ -452,7 +452,7 @@ locally). Before = #101 concurrent baseline; after = this PR
 | `youtube_videos_list` | `store_lock` | 162 | 224 | 500 | 406 | 161 | 155 | 250 | 247 |
 | `youtube_videos_list` | `store_hold` | — | — | — | — | 161 | 22 | 50 | 120 |
 
-### Concurrent — client-observed latency (before → after)
+### Concurrent — client-observed latency, lock probe (before → after)
 
 | Tool | median_ms | p95_ms | max_ms | median_ms | p95_ms | max_ms |
 |---|---|---|---|---|---|---|
