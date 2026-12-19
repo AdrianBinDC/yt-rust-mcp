@@ -124,12 +124,13 @@ impl Store {
         conn.pragma_update(None, "cache_size", -page_cache_kib.min(2048))
             .map_err(|e| ToolError::Store(e.to_string()))?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS cache (
+            "            CREATE TABLE IF NOT EXISTS cache (
                 cache_key TEXT PRIMARY KEY,
                 body TEXT NOT NULL,
                 expires_at INTEGER NOT NULL,
                 last_used INTEGER NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS cache_last_used_idx ON cache (last_used);
             CREATE TABLE IF NOT EXISTS quota (
                 name TEXT PRIMARY KEY,
                 spent INTEGER NOT NULL,
@@ -783,6 +784,21 @@ mod tests {
         assert!(store.get_fresh("b", 205).unwrap().is_none());
         assert!(store.get_fresh("c", 205).unwrap().is_some());
         assert!(store.get_fresh("d", 205).unwrap().is_some());
+    }
+
+    #[test]
+    fn cache_last_used_index_exists_after_open() {
+        let store = temp_store();
+        let count: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'cache_last_used_idx'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

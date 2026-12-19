@@ -234,3 +234,45 @@ Notes: even warm cache hits serialize — `store_lock` approx-p95 is
 acquisition wait against the lock held across the whole `run*`, not
 HTTP. `store_hold` instrumentation (issue #100 step 7) will split
 acquisition wait from hold time.
+
+## 2026-12-19 — `last_used` index for cache eviction (issue #100, `cache-last-used-index`)
+
+After-numbers for the two paths named in the plan (warm
+`youtube_videos_list` cache-hit path, cold `youtube_search` write path),
+`n=20`, fresh volume per mode, `ENABLE_MCP_TRANSCRIPT=1`,
+`RUST_LOG=yt_rust_mcp=debug`. Baseline is the `perf-harness` (#101) run
+from commit `b47acaf`. `p95_ms` values are approx (histogram-bucket
+upper bounds); phase `n` includes discovery/warmup calls. Gate: no
+regression — met (see notes).
+
+### Cold — `youtube_search` (write path)
+
+| Tool | Phase | n | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|
+| `youtube_search` | `cache_lookup` | 2 | 0 | 1 | 0 |
+| `youtube_search` | `cache_store` | 22 | 10 | 25 | 12 |
+| `youtube_search` | `http` | 22 | 351 | 500 | 413 |
+| `youtube_search` | `store_lock` | 22 | 0 | 1 | 0 |
+| `youtube_search` | `total` | 22 | 417 | 500 | 505 |
+
+### Warm — `youtube_videos_list` (cache-hit path)
+
+| Tool | Phase | n | avg_ms | p95_ms | max_ms |
+|---|---|---|---|---|---|
+| `youtube_videos_list` | `cache_lookup` | 44 | 9 | 10 | 12 |
+| `youtube_videos_list` | `cache_store` | 2 | 10 | 25 | 11 |
+| `youtube_videos_list` | `http` | 2 | 63 | 100 | 80 |
+| `youtube_videos_list` | `parse` | 42 | 0 | 1 | 0 |
+| `youtube_videos_list` | `store_lock` | 22 | 0 | 1 | 0 |
+| `youtube_videos_list` | `total` | 22 | 47 | 50 | 143 |
+
+Notes: at this cache size the index effect is below histogram
+resolution, as expected. Warm `cache_store` approx-p95 moved one bucket
+(10 → 25ms) at `n=2` (discovery/warmup writes only; avg and max
+unchanged) — a percentile-rank artefact, not a sampled-call regression.
+A throwaway local check (seed 10,000 rows
+directly, time 20 `put`s at `max_entries = 10_000`, each evicting one
+row) measured 633ms without the index and 653ms with it — no
+measurable difference; per-statement commit cost dominates at 10k rows,
+so the index is kept as the correct covering index for the full-cache
+`ORDER BY last_used` case rather than on measured gain.
