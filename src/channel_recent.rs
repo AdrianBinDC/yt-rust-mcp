@@ -230,6 +230,7 @@ pub fn execute_channel_recent(
     now: i64,
     today: &str,
     max_entries: i64,
+    perf_sink: &mut Vec<crate::perf::PerfObservation>,
 ) -> Result<Value, ToolError> {
     let mut all_cached = true;
 
@@ -256,9 +257,10 @@ pub fn execute_channel_recent(
         now,
         today,
         max_entries,
+        perf_sink,
     )?;
     crate::perf::observe(
-        store,
+        perf_sink,
         "youtube_channel_recent",
         "channel_resolve",
         started,
@@ -328,9 +330,10 @@ pub fn execute_channel_recent(
             now,
             today,
             max_entries,
+            perf_sink,
         )?;
         crate::perf::observe(
-            store,
+            perf_sink,
             "youtube_channel_recent",
             "playlist_page",
             started,
@@ -434,9 +437,10 @@ pub fn execute_channel_recent(
             now,
             today,
             max_entries,
+            perf_sink,
         )?;
         crate::perf::observe(
-            store,
+            perf_sink,
             "youtube_channel_recent",
             "video_details",
             started,
@@ -737,6 +741,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
 
@@ -806,6 +811,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
 
@@ -882,6 +888,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(first["cached"], false);
@@ -906,6 +913,7 @@ mod tests {
             1_001,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(second["cached"], true);
@@ -1062,6 +1070,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
 
@@ -1109,6 +1118,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
 
@@ -1163,6 +1173,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(first["cached"], false);
@@ -1189,6 +1200,7 @@ mod tests {
             1_100,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(second["cached"], true);
@@ -1223,6 +1235,7 @@ mod tests {
             1_200,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(third["cached"], false);
@@ -1260,6 +1273,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert!(matches!(
@@ -1296,6 +1310,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert!(matches!(
@@ -1337,6 +1352,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(out["items"].as_array().unwrap().len(), 0);
@@ -1380,6 +1396,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert!(matches!(err, ToolError::ChannelNotFound(ref s) if s == "@doesNotExist"));
@@ -1410,6 +1427,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert!(matches!(err, ToolError::MissingUploadsPlaylist(ref id) if id == "UC_no_uploads"));
@@ -1442,6 +1460,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         let text = err.to_string();
@@ -1468,6 +1487,7 @@ mod tests {
             1_100,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert_eq!(
@@ -1499,6 +1519,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap_err();
         let text2 = err2.to_string();
@@ -1524,6 +1545,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(ch_resp["cached"], false);
@@ -1545,6 +1567,7 @@ mod tests {
             1_001,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(recent_resp["cached"], false); // playlistItems.list still missed
@@ -1567,6 +1590,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         let ch_req2 = prepare(Method::Channels, &json!({"id": "UC_example_1"}), 5).unwrap();
@@ -1580,6 +1604,7 @@ mod tests {
             1_001,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(ch_resp2["cached"], true);
@@ -1610,6 +1635,7 @@ mod tests {
             1_000,
             "2026-03-16",
             10_000,
+            &mut Vec::new(),
         )
         .unwrap();
 

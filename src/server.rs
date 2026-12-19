@@ -133,8 +133,9 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
+        let mut perf_sink = Vec::new();
         crate::perf::observe(
-            &store,
+            &mut perf_sink,
             method.tool_name(),
             "store_lock",
             lock_start,
@@ -151,9 +152,10 @@ impl YoutubeServer {
             now,
             &today,
             self.config.max_entries,
+            &mut perf_sink,
         );
         crate::perf::observe(
-            &store,
+            &mut perf_sink,
             method.tool_name(),
             "total",
             started,
@@ -163,6 +165,7 @@ impl YoutubeServer {
                 .and_then(|out| out.get("cached").and_then(Value::as_bool)),
             bypass_cache,
         );
+        let _ = store.record_perf_batch(&perf_sink);
         let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
@@ -192,8 +195,9 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
+        let mut perf_sink = Vec::new();
         crate::perf::observe(
-            &store,
+            &mut perf_sink,
             "youtube_channel_recent",
             "store_lock",
             lock_start,
@@ -211,9 +215,10 @@ impl YoutubeServer {
             now,
             &today,
             self.config.max_entries,
+            &mut perf_sink,
         );
         crate::perf::observe(
-            &store,
+            &mut perf_sink,
             "youtube_channel_recent",
             "total",
             started,
@@ -223,6 +228,7 @@ impl YoutubeServer {
                 .and_then(|out| out.get("cached").and_then(Value::as_bool)),
             request.bypass_cache,
         );
+        let _ = store.record_perf_batch(&perf_sink);
         let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
@@ -285,8 +291,9 @@ impl YoutubeServer {
             .store
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
+        let mut perf_sink = Vec::new();
         crate::perf::observe(
-            &store,
+            &mut perf_sink,
             "youtube_transcript",
             "store_lock",
             lock_start,
@@ -311,10 +318,11 @@ impl YoutubeServer {
                 now,
                 &today,
                 self.config.max_entries,
+                &mut perf_sink,
             ),
         };
         crate::perf::observe(
-            &store,
+            &mut perf_sink,
             "youtube_transcript",
             "total",
             started,
@@ -324,6 +332,7 @@ impl YoutubeServer {
                 .and_then(|out| out.get("cached").and_then(Value::as_bool)),
             prepared.bypass_cache,
         );
+        let _ = store.record_perf_batch(&perf_sink);
         let out = result?;
         let cached = out.get("cached").and_then(Value::as_bool);
         let response_bytes = out.to_string().len();
@@ -387,14 +396,16 @@ impl YoutubeServer {
                 max_entries: self.config.max_entries,
             },
         )?;
+        let mut perf_sink = Vec::new();
         crate::perf::observe(
-            &store,
+            &mut perf_sink,
             "youtube_quota_status",
             "total",
             started,
             None,
             false,
         );
+        let _ = store.record_perf_batch(&perf_sink);
         tracing::debug!(
             tool = "youtube_quota_status",
             quota_day = %status.quota_day,
@@ -430,7 +441,16 @@ impl YoutubeServer {
             .lock()
             .map_err(|e| ToolError::Store(e.to_string()))?;
         let report = build_diagnostics_snapshot(&store, &self.config)?;
-        crate::perf::observe(&store, "youtube_diagnostics", "total", started, None, false);
+        let mut perf_sink = Vec::new();
+        crate::perf::observe(
+            &mut perf_sink,
+            "youtube_diagnostics",
+            "total",
+            started,
+            None,
+            false,
+        );
+        let _ = store.record_perf_batch(&perf_sink);
         serde_json::to_value(report).map_err(|e| ToolError::Store(e.to_string()))
     }
 

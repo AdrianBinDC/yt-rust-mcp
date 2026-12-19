@@ -364,32 +364,43 @@ impl Store {
         Ok(())
     }
 
-    /// Record one perf observation: cumulative count/total/max plus a histogram
-    /// bucket. Called from `crate::perf::observe`; errors are swallowed there.
-    pub fn record_perf(&self, tool: &str, phase: &str, duration_ms: u64) -> Result<(), ToolError> {
-        let duration = i64::try_from(duration_ms).unwrap_or(i64::MAX);
-        let bucket = crate::perf::bucket_for(duration_ms);
+    /// Record a batch of perf observations in one transaction: cumulative
+    /// count/total/max plus a histogram bucket each. Called once per tool
+    /// call from `src/server.rs` (after the `total` observation); an empty
+    /// batch opens no transaction. Flush errors are swallowed at the call
+    /// site: telemetry never fails a tool call.
+    pub fn record_perf_batch(
+        &self,
+        observations: &[crate::perf::PerfObservation],
+    ) -> Result<(), ToolError> {
+        if observations.is_empty() {
+            return Ok(());
+        }
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|e| ToolError::Store(e.to_string()))?;
-        tx.execute(
-            "INSERT INTO perf_metrics (tool, phase, count, total_ms, max_ms)
-             VALUES (?1, ?2, 1, ?3, ?3)
-             ON CONFLICT(tool, phase) DO UPDATE SET
-                count = count + 1,
-                total_ms = total_ms + excluded.total_ms,
-                max_ms = MAX(max_ms, excluded.max_ms)",
-            params![tool, phase, duration],
-        )
-        .map_err(|e| ToolError::Store(e.to_string()))?;
-        tx.execute(
-            "INSERT INTO perf_histograms (tool, phase, bucket_ms, count)
-             VALUES (?1, ?2, ?3, 1)
-             ON CONFLICT(tool, phase, bucket_ms) DO UPDATE SET count = count + 1",
-            params![tool, phase, bucket],
-        )
-        .map_err(|e| ToolError::Store(e.to_string()))?;
+        for observation in observations {
+            let duration = i64::try_from(observation.duration_ms).unwrap_or(i64::MAX);
+            let bucket = crate::perf::bucket_for(observation.duration_ms);
+            tx.execute(
+                "INSERT INTO perf_metrics (tool, phase, count, total_ms, max_ms)
+                 VALUES (?1, ?2, 1, ?3, ?3)
+                 ON CONFLICT(tool, phase) DO UPDATE SET
+                    count = count + 1,
+                    total_ms = total_ms + excluded.total_ms,
+                    max_ms = MAX(max_ms, excluded.max_ms)",
+                params![observation.tool, observation.phase, duration],
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+            tx.execute(
+                "INSERT INTO perf_histograms (tool, phase, bucket_ms, count)
+                 VALUES (?1, ?2, ?3, 1)
+                 ON CONFLICT(tool, phase, bucket_ms) DO UPDATE SET count = count + 1",
+                params![observation.tool, observation.phase, bucket],
+            )
+            .map_err(|e| ToolError::Store(e.to_string()))?;
+        }
         tx.commit().map_err(|e| ToolError::Store(e.to_string()))?;
         Ok(())
     }
@@ -787,11 +798,29 @@ mod tests {
     #[test]
     fn record_perf_aggregates_and_histogram_buckets() {
         let store = temp_store();
-        store.record_perf("youtube_search", "http", 30).unwrap();
-        store.record_perf("youtube_search", "http", 30).unwrap();
-        store.record_perf("youtube_search", "http", 3000).unwrap();
         store
-            .record_perf("youtube_search", "cache_lookup", 5)
+            .record_perf_batch(&[
+                crate::perf::PerfObservation {
+                    tool: "youtube_search",
+                    phase: "http",
+                    duration_ms: 30,
+                },
+                crate::perf::PerfObservation {
+                    tool: "youtube_search",
+                    phase: "http",
+                    duration_ms: 30,
+                },
+                crate::perf::PerfObservation {
+                    tool: "youtube_search",
+                    phase: "http",
+                    duration_ms: 3000,
+                },
+                crate::perf::PerfObservation {
+                    tool: "youtube_search",
+                    phase: "cache_lookup",
+                    duration_ms: 5,
+                },
+            ])
             .unwrap();
 
         let metrics = store.read_metrics().unwrap();
@@ -827,7 +856,13 @@ mod tests {
     #[test]
     fn record_perf_overflow_goes_to_sentinel_bucket() {
         let store = temp_store();
-        store.record_perf("youtube_search", "http", 20_000).unwrap();
+        store
+            .record_perf_batch(&[crate::perf::PerfObservation {
+                tool: "youtube_search",
+                phase: "http",
+                duration_ms: 20_000,
+            }])
+            .unwrap();
         let metrics = store.read_metrics().unwrap();
         assert_eq!(metrics.perf_histograms.len(), 1);
         assert_eq!(metrics.perf_histograms[0].bucket_ms, -1);
